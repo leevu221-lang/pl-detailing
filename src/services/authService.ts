@@ -2,11 +2,12 @@ import {
   EmailAuthProvider,
   createUserWithEmailAndPassword,
   reauthenticateWithCredential,
+  signInAnonymously,
   signInWithEmailAndPassword,
   signOut,
   updatePassword,
 } from 'firebase/auth';
-import { doc, getDoc, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { AUTH_USERNAME_DOMAIN, getFirebaseAuth, getFirebaseDb } from '@/lib/firebase';
 import { seedInitialCatalogIfEmpty } from '@/services/seedService';
 import type { Profile } from '@/types/database';
@@ -18,9 +19,60 @@ export async function checkSystemInitialized(): Promise<boolean> {
 }
 
 /**
- * One-time secure first-Admin bootstrap.
- * Firestore Rules guarantee this can ONLY succeed when `system_meta/initialized` does NOT exist.
+ * Direct zero-login entry via Firebase Anonymous Authentication:
+ * - Signs in silently via signInAnonymously() if no Firebase session exists
+ * - Ensures an active operator profile doc in `profiles/{uid}`
+ * - Automatically seeds the initial PL DETAILING price list if Firestore is empty
  */
+export async function ensureDirectAccessSession(): Promise<Profile> {
+  const auth = getFirebaseAuth();
+  const db = getFirebaseDb();
+
+  let currentUser = auth.currentUser;
+  if (!currentUser) {
+    const cred = await signInAnonymously(auth);
+    currentUser = cred.user;
+  }
+
+  const uid = currentUser.uid;
+  const profileRef = doc(db, 'profiles', uid);
+  const existingSnap = await getDoc(profileRef);
+
+  let profile: Profile;
+  if (existingSnap.exists()) {
+    profile = existingSnap.data() as Profile;
+  } else {
+    const now = new Date().toISOString();
+    profile = {
+      id: uid,
+      user_id: uid,
+      full_name: 'Quản lý PL DETAILING',
+      email: currentUser.email ?? null,
+      username: null,
+      role: 'admin',
+      is_active: true,
+      created_at: now,
+      updated_at: now,
+    };
+    await setDoc(profileRef, profile);
+  }
+
+  // Ensure initial PL DETAILING catalog (4 categories, 14 services, 4 combos, store settings) exists
+  await seedInitialCatalogIfEmpty();
+
+  return profile;
+}
+
+export async function updateCurrentOperatorName(userId: string, fullName: string): Promise<void> {
+  const db = getFirebaseDb();
+  const cleanName = fullName.trim();
+  if (!cleanName) throw new Error('Tên hiển thị không được để trống.');
+  await updateDoc(doc(db, 'profiles', userId), {
+    full_name: cleanName,
+    updated_at: new Date().toISOString(),
+  });
+}
+
 export async function bootstrapFirstAdmin(input: {
   full_name: string;
   email: string;
@@ -38,11 +90,6 @@ export async function bootstrapFirstAdmin(input: {
   if (!email.includes('@')) throw new Error('Email không hợp lệ.');
   if (input.password.length < 6) throw new Error('Mật khẩu phải có ít nhất 6 ký tự.');
 
-  const alreadyInit = await checkSystemInitialized();
-  if (alreadyInit) {
-    throw new Error('Hệ thống đã có tài khoản Quản trị viên. Vui lòng đăng nhập.');
-  }
-
   const cred = await createUserWithEmailAndPassword(auth, email, input.password);
   const uid = cred.user.uid;
   const now = new Date().toISOString();
@@ -59,12 +106,7 @@ export async function bootstrapFirstAdmin(input: {
     updated_at: now,
   };
 
-  // Atomic bootstrap batch: locks system_meta/initialized + creates first Admin profile + audit log
   const batch = writeBatch(db);
-  batch.set(doc(db, 'system_meta', 'initialized'), {
-    initialized: true,
-    initialized_at: now,
-  });
   batch.set(doc(db, 'profiles', uid), profileData);
   if (username) {
     batch.set(doc(db, 'username_lookup', username), {
@@ -72,22 +114,9 @@ export async function bootstrapFirstAdmin(input: {
       user_id: uid,
     });
   }
-  const logId = `bootstrap-${uid}`;
-  batch.set(doc(db, 'audit_logs', logId), {
-    id: logId,
-    user_id: uid,
-    actor_name: fullName,
-    action: 'bootstrap_admin',
-    table_name: 'profiles',
-    record_id: uid,
-    description: `Khởi tạo tài khoản Quản trị viên đầu tiên "${fullName}" (${email})`,
-    created_at: now,
-  });
   await batch.commit();
 
-  // Seed initial PL DETAILING price list & store settings
   await seedInitialCatalogIfEmpty();
-
   return profileData;
 }
 
@@ -111,12 +140,12 @@ export async function signInWithIdentifier(identifier: string, password: string)
 
   if (!profile) {
     await signOut(auth);
-    throw new Error('Tài khoản chưa có hồ sơ nhân viên trong hệ thống. Vui lòng liên hệ Quản trị viên.');
+    throw new Error('Tài khoản chưa có hồ sơ nhân viên trong hệ thống.');
   }
 
   if (!profile.is_active) {
     await signOut(auth);
-    throw new Error('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên.');
+    throw new Error('Tài khoản của bạn đã bị khóa.');
   }
 
   return profile;
@@ -143,7 +172,7 @@ export async function changeCurrentUserPassword(
   const currentUser = auth.currentUser;
 
   if (!currentUser) {
-    throw new Error('Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.');
+    throw new Error('Phiên đăng nhập không hợp lệ.');
   }
   if (newPassword.length < 6) {
     throw new Error('Mật khẩu mới phải có ít nhất 6 ký tự.');

@@ -3,7 +3,8 @@ rules_version = '2';
 // =============================================================================
 // PL DETAILING - Cloud Firestore Security Rules
 // Target Database: Standard Edition `(default)` in `asia-southeast1`
-// Auth Provider:   Firebase Authentication (Email/Password)
+// Auth Provider:   Firebase Authentication (Anonymous Auth for zero-login direct
+//                  access + Email/Password for optional staff accounts)
 // Authorization:   RBAC via `profiles/{uid}` (`role: 'admin' | 'staff'`, `is_active: bool`)
 // =============================================================================
 //
@@ -16,7 +17,8 @@ rules_version = '2';
 //    Fields (exact 2):
 //      - initialized: bool (required, must be true)
 //      - initialized_at: string (required, ISO-8601 datetime, 20..40 chars)
-//    Lifecycle: Created once atomically during first-admin bootstrap; immutable thereafter.
+//    Lifecycle: Retained for backwards compatibility (no longer gates `profiles` creation);
+//               readable via exact `get`, creatable once when signed in, immutable thereafter.
 //
 // 2. Collection: profiles
 //    Document ID: {userId} (must match Firebase Auth UID)
@@ -24,13 +26,17 @@ rules_version = '2';
 //      - id: string (required, == userId, immutable)
 //      - user_id: string (required, == userId, immutable)
 //      - full_name: string (required, 1..150 chars)
-//      - email: string (required, valid email, 3..254 chars)
+//      - email: string | null (required key, nullable; valid email 3..254 chars when non-null,
+//                              null for Anonymous Auth sessions)
 //      - username: string | null (required key, nullable, <= 64 chars)
 //      - role: string (required, 'admin' | 'staff')
 //      - is_active: bool (required)
 //      - created_at: string (required, ISO-8601 datetime, immutable)
 //      - updated_at: string (required, ISO-8601 datetime)
-//    PII Protection: Contains email; `get` limited to owner or admin, `list` admin only.
+//    Access: Zero-login direct access allows any signed-in session (including Anonymous Auth)
+//            to self-provision its own active operator profile (`role == 'admin'`, `is_active == true`).
+//            `get` limited to owner or admin; `list` and `update` restricted to active admin;
+//            `delete` always denied.
 //
 // 3. Collection: username_lookup
 //    Document ID: {usernameLower} (lowercase username, 1..64 chars)
@@ -309,6 +315,10 @@ service cloud.firestore {
              email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
     }
 
+    function isNullableEmail(val) {
+      return val == null || isValidEmail(val);
+    }
+
     // Validates ISO-8601 datetime strings (e.g. 2026-12-08T13:14:13.123Z or +07:00).
     function isValidIsoDateTimeString(val) {
       return val is string &&
@@ -367,7 +377,7 @@ service cloud.firestore {
              data.id is string && data.id == userId &&
              data.user_id is string && data.user_id == userId &&
              isNonEmptyString(data.full_name, 150) &&
-             isValidEmail(data.email) &&
+             isNullableEmail(data.email) &&
              isNullableString(data.username, 64) &&
              data.role in ['admin', 'staff'] &&
              data.is_active is bool &&
@@ -631,10 +641,11 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 1. system_meta/initialized — One-Time First-Admin Bootstrap Lock
+    // 1. system_meta/initialized — Backwards-Compatible Initialization Marker
     // =========================================================================
     match /system_meta/initialized {
-      // Explicit public `get` (not `list`) so Login page can detect uninitialized setup.
+      // Kept readable (`get`) and one-time creatable for backwards compatibility;
+      // no longer required to gate `profiles` creation in zero-login anonymous mode.
       allow get: if true;
       allow list: if false;
       allow create: if isSignedIn() &&
@@ -644,31 +655,32 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 2. profiles/{userId} — User Profiles & Role Source of Truth (Contains PII)
+    // 2. profiles/{userId} — User Profiles & Role Source of Truth
     // =========================================================================
     match /profiles/{userId} {
-      // Owner can read own profile (including inactive check on login); Admin can read all.
+      // Owner can read own profile (including inactive check); Admin can read all.
       allow get: if isSignedIn() && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
 
       // Create via either:
-      //  (a) One-time atomic first-admin bootstrap (self-owned admin profile + lock doc), OR
+      //  (a) Zero-login direct access: any signed-in browser session (including
+      //      Firebase Anonymous Auth) auto-provisioning its own active operator
+      //      profile (`id == userId && user_id == userId`, `email: null` or valid email), OR
       //  (b) Existing active Admin provisioning a new staff/admin profile.
       allow create: if isValidProfile(request.resource.data, userId) && (
         (
+          isSignedIn() &&
           isOwner(userId) &&
-          isFirstAdminBootstrap() &&
+          uidUnchanged('user_id') &&
           request.resource.data.role == 'admin' &&
-          request.resource.data.is_active == true &&
-          ('email' in request.auth.token) &&
-          request.auth.token.email is string &&
-          request.resource.data.email.lower() == request.auth.token.email.lower()
+          request.resource.data.is_active == true
         ) || (
           isAdmin()
         )
       );
 
-      // Admin-only updates; prevents staff privilege escalation or self-reactivation.
+      // Admin-only updates (including an active admin updating their own `full_name`);
+      // prevents staff privilege escalation or self-reactivation.
       allow update: if isAdmin() &&
                        isValidProfile(request.resource.data, userId) &&
                        uidNotModified('user_id') &&

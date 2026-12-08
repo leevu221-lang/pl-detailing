@@ -4,9 +4,11 @@ import {
   ChevronLeft,
   ChevronRight,
   CloudDownload,
+  Edit3,
   FolderKanban,
   KeyRound,
   Layers,
+  Loader2,
   LogOut,
   Settings,
   Shield,
@@ -16,6 +18,7 @@ import {
 } from 'lucide-react';
 import { ChangePasswordModal } from '@/components/auth/ChangePasswordModal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { Modal } from '@/components/ui/Modal';
 import { TableRowsSkeleton } from '@/components/ui/Skeleton';
 import { CategoriesManager } from '@/components/settings/CategoriesManager';
 import { ServicesManager } from '@/components/settings/ServicesManager';
@@ -84,7 +87,7 @@ const ADMIN_CARDS: Array<{
 ];
 
 export function SettingsPage() {
-  const { profile, isAdmin, signOut } = useAuth();
+  const { profile, isAdmin, isAnonymous, signOut, updateOperatorName } = useAuth();
   const { storeSettings, refreshCatalog, refreshStoreSettings } = useCatalog();
   const toast = useToast();
 
@@ -95,6 +98,10 @@ export function SettingsPage() {
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [operatorNameInput, setOperatorNameInput] = useState('');
+  const [savingName, setSavingName] = useState(false);
 
   const loadAdminCatalog = useCallback(async () => {
     if (!isAdmin) return;
@@ -191,7 +198,7 @@ export function SettingsPage() {
                 <div className="min-w-0">
                   <p className="truncate text-base font-extrabold">{profile?.full_name}</p>
                   <p className="truncate text-xs text-blue-200/80">
-                    {profile?.email || profile?.username}
+                    {profile?.email || profile?.username || 'Chế độ mở trực tiếp (không cần đăng nhập)'}
                   </p>
                   <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-white/12 px-2.5 py-0.5 text-[11px] font-bold text-[#5BC0FF]">
                     {isAdmin ? <Shield className="h-3 w-3" /> : <UserCheck className="h-3 w-3" />}
@@ -203,20 +210,35 @@ export function SettingsPage() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setPasswordOpen(true)}
+                  onClick={() => {
+                    setOperatorNameInput(profile?.full_name || '');
+                    setRenameOpen(true);
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-white/12 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20"
                 >
-                  <KeyRound className="h-4 w-4" />
-                  Đổi mật khẩu
+                  <Edit3 className="h-4 w-4" />
+                  Đổi tên hiển thị
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setLogoutOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/25 px-3.5 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/40"
-                >
-                  <LogOut className="h-4 w-4" />
-                  Đăng xuất
-                </button>
+                {!isAnonymous && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setPasswordOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-white/12 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20"
+                    >
+                      <KeyRound className="h-4 w-4" />
+                      Đổi mật khẩu
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLogoutOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/25 px-3.5 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/40"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      Đăng xuất
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -315,6 +337,63 @@ export function SettingsPage() {
       </div>
 
       <ChangePasswordModal open={passwordOpen} onClose={() => setPasswordOpen(false)} />
+      <Modal
+        open={renameOpen}
+        onClose={() => (savingName ? undefined : setRenameOpen(false))}
+        title="Đổi tên người thao tác"
+        subtitle="Tên này sẽ hiển thị trên hóa đơn và lịch sử tạo đơn"
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!operatorNameInput.trim()) return;
+            setSavingName(true);
+            try {
+              await updateOperatorName(operatorNameInput.trim());
+              toast.success('Đã cập nhật tên hiển thị', operatorNameInput.trim());
+              setRenameOpen(false);
+            } catch (err) {
+              toast.error('Không thể cập nhật tên', formatBackendError(err));
+            } finally {
+              setSavingName(false);
+            }
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="mb-1.5 block text-sm font-semibold text-[#17243A]">
+              Tên hiển thị trên hóa đơn
+            </label>
+            <input
+              type="text"
+              value={operatorNameInput}
+              onChange={(e) => setOperatorNameInput(e.target.value)}
+              placeholder="VD: PL DETAILING, Thu ngân ca sáng..."
+              className="w-full rounded-xl border border-slate-200 bg-[#F4F7FC] px-3.5 py-2.5 text-[#17243A] outline-none focus:border-[#0878F9] focus:bg-white"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={savingName}
+              onClick={() => setRenameOpen(false)}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700"
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              disabled={savingName}
+              className="inline-flex items-center gap-2 rounded-xl bg-electric-gradient px-5 py-2.5 text-sm font-bold text-white"
+            >
+              {savingName && <Loader2 className="h-4 w-4 animate-spin" />}
+              Lưu tên
+            </button>
+          </div>
+        </form>
+      </Modal>
       <ConfirmDialog
         open={logoutOpen}
         onClose={() => setLogoutOpen(false)}

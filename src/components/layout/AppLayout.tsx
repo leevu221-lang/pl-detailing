@@ -31,7 +31,7 @@ const NAV_ITEMS = [
 ] as const;
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
-  const { profile, isAdmin, signOut } = useAuth();
+  const { profile, isAdmin, isAnonymous, signOut } = useAuth();
   const { storeSettings } = useCatalog();
   const isOnline = useOnlineStatus();
   const keyboardOpen = useKeyboardOpen();
@@ -116,24 +116,26 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
               </div>
             </div>
 
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setPasswordModalOpen(true)}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/10 px-2.5 py-2 text-xs font-semibold text-slate-200 transition hover:bg-white/15 hover:text-white"
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                Đổi MK
-              </button>
-              <button
-                type="button"
-                onClick={() => setLogoutConfirmOpen(true)}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-500/20 px-2.5 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/30 hover:text-white"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                Thoát
-              </button>
-            </div>
+            {!isAnonymous && (
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPasswordModalOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white/10 px-2.5 py-2 text-xs font-semibold text-slate-200 transition hover:bg-white/15 hover:text-white"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  Đổi MK
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLogoutConfirmOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-500/20 px-2.5 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/30 hover:text-white"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Thoát
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </aside>
@@ -174,7 +176,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 {profile?.full_name}
               </p>
               <p className="text-xs text-slate-500">
-                {profile?.email || profile?.username}
+                {profile?.email || profile?.username || 'Chế độ truy cập trực tiếp'}
               </p>
             </div>
           </div>

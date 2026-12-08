@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { Loader2 } from 'lucide-react';
+import { AlertCircle, Loader2, RotateCcw } from 'lucide-react';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { BrandLogo } from '@/components/ui/BrandLogo';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
@@ -8,7 +8,6 @@ import { AuthProvider, useAuth } from '@/hooks/useAuth';
 import { CatalogProvider } from '@/hooks/useCatalog';
 import { ToastProvider } from '@/hooks/useToast';
 import { isFirebaseConfigured } from '@/lib/firebase';
-import { LoginPage } from '@/pages/LoginPage';
 import { OrdersPage } from '@/pages/OrdersPage';
 import { PosPage } from '@/pages/PosPage';
 import { RevenuePage } from '@/pages/RevenuePage';
@@ -58,8 +57,8 @@ function useMobileZoomLock() {
   }, []);
 }
 
-function AuthenticatedRoutes() {
-  const { profile, loading } = useAuth();
+function MainAppRoutes() {
+  const { profile, loading, authError, retryConnect } = useAuth();
 
   if (loading) {
     return (
@@ -67,14 +66,36 @@ function AuthenticatedRoutes() {
         <BrandLogo size="md" showSubtitle />
         <div className="mt-2 flex items-center gap-2 text-xs font-semibold text-blue-200">
           <Loader2 className="h-4 w-4 animate-spin text-[#159BFF]" />
-          <span>Đang tải phiên làm việc...</span>
+          <span>Đang kết nối dữ liệu PL DETAILING...</span>
         </div>
       </div>
     );
   }
 
   if (!profile) {
-    return <LoginPage />;
+    return (
+      <div className="flex min-h-[100dvh] items-center justify-center bg-navy-gradient p-4">
+        <div className="w-full max-w-md rounded-3xl bg-white p-6 text-center shadow-2xl">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+            <AlertCircle className="h-6 w-6" />
+          </div>
+          <h1 className="mt-3 text-lg font-extrabold text-[#17243A]">
+            Không thể kết nối Firebase
+          </h1>
+          <p className="mt-1.5 text-sm text-slate-600">
+            {authError || 'Kết nối tới Cloud Firestore tạm gián đoạn. Vui lòng thử lại.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => void retryConnect()}
+            className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-electric-gradient px-5 py-2.5 text-sm font-bold text-white shadow-md"
+          >
+            <RotateCcw className="h-4 w-4" />
+            Thử kết nối lại
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -108,7 +129,7 @@ export default function App() {
       <ToastProvider>
         <AuthProvider>
           <BrowserRouter>
-            <AuthenticatedRoutes />
+            <MainAppRoutes />
           </BrowserRouter>
         </AuthProvider>
       </ToastProvider>

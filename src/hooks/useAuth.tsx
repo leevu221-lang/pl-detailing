@@ -1,11 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { getFirebaseAuth, isFirebaseConfigured } from '@/lib/firebase';
+import { formatBackendError, getFirebaseAuth, isFirebaseConfigured } from '@/lib/firebase';
 import {
   bootstrapFirstAdmin,
+  ensureDirectAccessSession,
   fetchProfileByUserId,
   signInWithIdentifier,
   signOutUser,
+  updateCurrentOperatorName,
 } from '@/services/authService';
 import type { Profile } from '@/types/database';
 
@@ -13,6 +15,7 @@ interface AuthContextValue {
   user: User | null;
   profile: Profile | null;
   isAdmin: boolean;
+  isAnonymous: boolean;
   loading: boolean;
   authError: string | null;
   signIn: (identifier: string, password: string) => Promise<Profile>;
@@ -22,7 +25,9 @@ interface AuthContextValue {
     username: string;
     password: string;
   }) => Promise<Profile>;
+  updateOperatorName: (fullName: string) => Promise<void>;
   signOut: () => Promise<void>;
+  retryConnect: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
 
@@ -34,54 +39,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState<boolean>(isFirebaseConfigured);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const loadProfileForUser = useCallback(async (authUser: User | null) => {
-    if (!authUser) {
-      setUser(null);
-      setProfile(null);
-      return;
-    }
-
+  const connectDirect = useCallback(async () => {
+    setLoading(true);
+    setAuthError(null);
     try {
-      const fetched = await fetchProfileByUserId(authUser.uid);
-      if (!fetched) {
-        // Profile might still be committing during first-admin bootstrap; retry briefly once
-        await new Promise((r) => window.setTimeout(r, 400));
-        const retried = await fetchProfileByUserId(authUser.uid);
-        if (!retried) {
-          await signOutUser();
-          setUser(null);
-          setProfile(null);
-          setAuthError('Không tìm thấy hồ sơ nhân viên trong Firestore.');
-          return;
-        }
-        if (!retried.is_active) {
-          await signOutUser();
-          setUser(null);
-          setProfile(null);
-          setAuthError('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên.');
-          return;
-        }
-        setUser(authUser);
-        setProfile(retried);
-        setAuthError(null);
-        return;
-      }
-
-      if (!fetched.is_active) {
-        await signOutUser();
-        setUser(null);
-        setProfile(null);
-        setAuthError('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên.');
-        return;
-      }
-
-      setUser(authUser);
-      setProfile(fetched);
-      setAuthError(null);
+      const activeProfile = await ensureDirectAccessSession();
+      const auth = getFirebaseAuth();
+      setUser(auth.currentUser);
+      setProfile(activeProfile);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Không thể tải thông tin tài khoản.');
+      setAuthError(
+        formatBackendError(err, 'Không thể kết nối tự động tới Firebase. Vui lòng thử lại.')
+      );
       setUser(null);
       setProfile(null);
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -94,18 +67,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const auth = getFirebaseAuth();
     let active = true;
 
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (!active) return;
-      void loadProfileForUser(firebaseUser).finally(() => {
+
+      if (!firebaseUser) {
+        // Zero-login mode: silently establish an anonymous Firebase Auth session + operator profile
+        await connectDirect();
+        return;
+      }
+
+      try {
+        const fetched = await fetchProfileByUserId(firebaseUser.uid);
+        if (!active) return;
+
+        if (!fetched) {
+          const activeProfile = await ensureDirectAccessSession();
+          if (!active) return;
+          setUser(firebaseUser);
+          setProfile(activeProfile);
+          setAuthError(null);
+        } else if (!fetched.is_active) {
+          await signOutUser();
+          if (!active) return;
+          setUser(null);
+          setProfile(null);
+          setAuthError('Tài khoản này đã bị khóa.');
+        } else {
+          setUser(firebaseUser);
+          setProfile(fetched);
+          setAuthError(null);
+        }
+      } catch (err) {
+        if (!active) return;
+        setAuthError(formatBackendError(err, 'Không thể tải dữ liệu phiên làm việc.'));
+      } finally {
         if (active) setLoading(false);
-      });
+      }
     });
 
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [loadProfileForUser]);
+  }, [connectDirect]);
 
   const signIn = useCallback(async (identifier: string, password: string) => {
     setAuthError(null);
@@ -128,6 +132,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const updateOperatorName = useCallback(
+    async (fullName: string) => {
+      if (!user) return;
+      await updateCurrentOperatorName(user.uid, fullName);
+      const refreshed = await fetchProfileByUserId(user.uid);
+      if (refreshed) setProfile(refreshed);
+    },
+    [user]
+  );
+
   const signOut = useCallback(async () => {
     await signOutUser();
     setUser(null);
@@ -136,8 +150,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshProfile = useCallback(async () => {
     if (!user) return;
-    await loadProfileForUser(user);
-  }, [user, loadProfileForUser]);
+    const fetched = await fetchProfileByUserId(user.uid);
+    if (fetched) setProfile(fetched);
+  }, [user]);
 
   return (
     <AuthContext.Provider
@@ -145,11 +160,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         profile,
         isAdmin: profile?.role === 'admin' && profile.is_active,
+        isAnonymous: Boolean(user?.isAnonymous),
         loading,
         authError,
         signIn,
         setupFirstAdmin,
+        updateOperatorName,
         signOut,
+        retryConnect: connectDirect,
         refreshProfile,
       }}
     >
