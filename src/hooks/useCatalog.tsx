@@ -66,7 +66,7 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
 
     loadedForUserRef.current = profile.user_id;
 
-    // Step 1: Load instantly from IndexedDB cache (0ms wait on repeat visits)
+    // Step 1: Load instantly from cache (or server if cache empty)
     let active = true;
     setLoading(true);
     Promise.all([fetchActiveCatalog(false), fetchStoreSettings(false)])
@@ -77,7 +77,7 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
         setError(null);
         setLoading(false);
 
-        // Step 2: Single silent background sync from server once per session so price updates on other devices show up cleanly
+        // Step 2: Single silent background sync from server once per session (non-fatal)
         void Promise.all([fetchActiveCatalog(true), fetchStoreSettings(true)])
           .then(([freshCat, freshSettings]) => {
             if (!active) return;
@@ -86,10 +86,26 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
           })
           .catch(() => undefined);
       })
-      .catch((err) => {
+      .catch(async (err) => {
         if (!active) return;
-        setError(formatBackendError(err, 'Không thể tải danh mục và bảng giá dịch vụ.'));
-        setLoading(false);
+        // One automatic retry after short backoff in case new anonymous profile just synced
+        try {
+          await new Promise((r) => window.setTimeout(r, 600));
+          if (!active) return;
+          const [retryCat, retrySettings] = await Promise.all([
+            fetchActiveCatalog(true),
+            fetchStoreSettings(true),
+          ]);
+          if (!active) return;
+          setCatalog(retryCat);
+          setStoreSettings(retrySettings);
+          setError(null);
+        } catch (retryErr) {
+          if (!active) return;
+          setError(formatBackendError(retryErr ?? err, 'Không thể tải danh mục và bảng giá dịch vụ.'));
+        } finally {
+          if (active) setLoading(false);
+        }
       });
 
     return () => {

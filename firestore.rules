@@ -243,6 +243,17 @@ service cloud.firestore {
              getProfile(request.auth.uid).is_active == true;
     }
 
+    // Signed-in user who is not explicitly locked (`is_active == false`).
+    // Allows read-only catalog & store settings loads during first-visit
+    // anonymous initialization before `profiles/{uid}` finishes committing,
+    // while strictly denying locked accounts.
+    function isNotLockedUser() {
+      return isSignedIn() && (
+        !hasProfile(request.auth.uid) ||
+        getProfile(request.auth.uid).is_active == true
+      );
+    }
+
     function isAdmin() {
       return isSignedIn() &&
              hasProfile(request.auth.uid) &&
@@ -726,7 +737,7 @@ service cloud.firestore {
     // 4. categories/{categoryId} — Service Categories
     // =========================================================================
     match /categories/{categoryId} {
-      allow read: if isAdmin() || (isActiveUser() && resource.data.is_active == true);
+      allow read: if isAdmin() || (isNotLockedUser() && resource.data.is_active == true);
       allow create: if isAdmin() && isValidCategory(request.resource.data);
       allow update: if isAdmin() &&
                        isValidCategory(request.resource.data) &&
@@ -738,7 +749,7 @@ service cloud.firestore {
     // 5. services/{serviceId} — Detailing Services Catalog
     // =========================================================================
     match /services/{serviceId} {
-      allow read: if isAdmin() || (isActiveUser() && resource.data.is_active == true);
+      allow read: if isAdmin() || (isNotLockedUser() && resource.data.is_active == true);
       allow create: if isAdmin() && isValidService(request.resource.data);
       allow update: if isAdmin() &&
                        isValidService(request.resource.data) &&
@@ -750,7 +761,7 @@ service cloud.firestore {
     // 6. combos/{comboId} — Service Combos Catalog
     // =========================================================================
     match /combos/{comboId} {
-      allow read: if isAdmin() || (isActiveUser() && resource.data.is_active == true);
+      allow read: if isAdmin() || (isNotLockedUser() && resource.data.is_active == true);
       allow create: if isAdmin() && isValidCombo(request.resource.data);
       allow update: if isAdmin() &&
                        isValidCombo(request.resource.data) &&
@@ -762,7 +773,7 @@ service cloud.firestore {
     // 7. combo_items/{itemId} — Combo Component Line Definitions
     // =========================================================================
     match /combo_items/{itemId} {
-      allow read: if isActiveUser();
+      allow read: if isNotLockedUser();
       allow create: if isAdmin() && isValidComboItem(request.resource.data);
       allow update: if isAdmin() && isValidComboItem(request.resource.data);
       allow delete: if isAdmin();
@@ -833,7 +844,7 @@ service cloud.firestore {
     // 11. store_settings/{docId} — Store & Invoice Settings (Singleton: `main`)
     // =========================================================================
     match /store_settings/{docId} {
-      allow read: if isActiveUser();
+      allow read: if isNotLockedUser();
       allow create: if docId == 'main' &&
                        isAdmin() &&
                        isValidStoreSettings(request.resource.data);

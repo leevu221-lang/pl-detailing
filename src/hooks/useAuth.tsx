@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { formatBackendError, getFirebaseAuth, isFirebaseConfigured } from '@/lib/firebase';
 import {
@@ -38,8 +38,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState<boolean>(isFirebaseConfigured);
   const [authError, setAuthError] = useState<string | null>(null);
+  const connectingRef = useRef(false);
 
   const connectDirect = useCallback(async () => {
+    if (connectingRef.current) return;
+    connectingRef.current = true;
     setLoading(true);
     setAuthError(null);
     try {
@@ -54,6 +57,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(null);
       setProfile(null);
     } finally {
+      connectingRef.current = false;
       setLoading(false);
     }
   }, []);
@@ -70,23 +74,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (!active) return;
 
+      // Never race with an in-flight connectDirect() that is creating profiles/{uid} on server
+      if (connectingRef.current) return;
+
       if (!firebaseUser) {
-        // Zero-login mode: silently establish an anonymous Firebase Auth session + operator profile
         await connectDirect();
         return;
       }
 
       try {
-        const fetched = await fetchProfileByUserId(firebaseUser.uid);
+        // Always ensure profile exists and is committed on server before unlocking UI
+        const activeProfile = await ensureDirectAccessSession();
         if (!active) return;
 
-        if (!fetched) {
-          const activeProfile = await ensureDirectAccessSession();
-          if (!active) return;
-          setUser(firebaseUser);
-          setProfile(activeProfile);
-          setAuthError(null);
-        } else if (!fetched.is_active) {
+        if (!activeProfile.is_active) {
           await signOutUser();
           if (!active) return;
           setUser(null);
@@ -94,7 +95,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setAuthError('Tài khoản này đã bị khóa.');
         } else {
           setUser(firebaseUser);
-          setProfile(fetched);
+          setProfile(activeProfile);
           setAuthError(null);
         }
       } catch (err) {
@@ -136,7 +137,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (fullName: string) => {
       if (!user) return;
       await updateCurrentOperatorName(user.uid, fullName);
-      const refreshed = await fetchProfileByUserId(user.uid);
+      const refreshed = await fetchProfileByUserId(user.uid, false);
       if (refreshed) setProfile(refreshed);
     },
     [user]
@@ -150,7 +151,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshProfile = useCallback(async () => {
     if (!user) return;
-    const fetched = await fetchProfileByUserId(user.uid);
+    const fetched = await fetchProfileByUserId(user.uid, false);
     if (fetched) setProfile(fetched);
   }, [user]);
 

@@ -20,6 +20,9 @@ import { seedInitialCatalogIfEmpty } from '@/services/seedService';
 import type { Profile } from '@/types/database';
 import { invalidateSettingsCaches } from '@/utils/dataCache';
 
+// Serialize concurrent direct-access initializations so onAuthStateChanged never races setDoc(profiles/{uid})
+let directSessionPromise: Promise<Profile> | null = null;
+
 export async function checkSystemInitialized(): Promise<boolean> {
   const db = getFirebaseDb();
   const snap = await getDoc(doc(db, 'system_meta', 'initialized'));
@@ -28,58 +31,68 @@ export async function checkSystemInitialized(): Promise<boolean> {
 
 /**
  * Direct zero-login entry via Firebase Anonymous Authentication:
- * - Signs in silently via signInAnonymously() if no Firebase session exists
- * - Ensures an active operator profile doc in `profiles/{uid}`
- * - Automatically seeds the initial PL DETAILING price list if Firestore is empty
+ * - Deduplicates concurrent calls via `directSessionPromise`
+ * - Ensures `profiles/{uid}` is committed on Firestore server BEFORE returning
+ * - Uses cache-first read only for already-synced returning sessions
  */
 export async function ensureDirectAccessSession(): Promise<Profile> {
-  const auth = getFirebaseAuth();
-  const db = getFirebaseDb();
-
-  let currentUser = auth.currentUser;
-  if (!currentUser) {
-    const cred = await signInAnonymously(auth);
-    currentUser = cred.user;
+  if (directSessionPromise) {
+    return directSessionPromise;
   }
 
-  const uid = currentUser.uid;
-  const profileRef = doc(db, 'profiles', uid);
+  directSessionPromise = (async () => {
+    const auth = getFirebaseAuth();
+    const db = getFirebaseDb();
 
-  // Fast cache-first read for returning sessions (0ms network wait)
-  let profile: Profile | null = null;
-  try {
-    const cachedSnap = await getDocFromCache(profileRef);
-    if (cachedSnap.exists()) {
-      profile = cachedSnap.data() as Profile;
+    let currentUser = auth.currentUser;
+    if (!currentUser) {
+      const cred = await signInAnonymously(auth);
+      currentUser = cred.user;
     }
-  } catch {
-    // Not in local cache yet — fetch from Firestore server below
-  }
 
-  if (!profile) {
-    const existingSnap = await getDoc(profileRef);
-    if (existingSnap.exists()) {
-      profile = existingSnap.data() as Profile;
-    } else {
-      const now = new Date().toISOString();
-      profile = {
-        id: uid,
-        user_id: uid,
-        full_name: 'Quản lý PL DETAILING',
-        email: currentUser.email ?? null,
-        username: null,
-        role: 'admin',
-        is_active: true,
-        created_at: now,
-        updated_at: now,
-      };
-      await setDoc(profileRef, profile);
-      // Seed initial catalog only on fresh setup
-      await seedInitialCatalogIfEmpty();
+    const uid = currentUser.uid;
+    const profileRef = doc(db, 'profiles', uid);
+
+    // Check server-backed profile first unless already confirmed in local cache without pending writes
+    let profile: Profile | null = null;
+    try {
+      const cachedSnap = await getDocFromCache(profileRef);
+      if (cachedSnap.exists() && !cachedSnap.metadata.hasPendingWrites) {
+        profile = cachedSnap.data() as Profile;
+      }
+    } catch {
+      // Cache miss — fetch from Firestore server below
     }
-  }
 
-  return profile;
+    if (!profile) {
+      const existingSnap = await getDoc(profileRef);
+      if (existingSnap.exists()) {
+        profile = existingSnap.data() as Profile;
+      } else {
+        const now = new Date().toISOString();
+        profile = {
+          id: uid,
+          user_id: uid,
+          full_name: 'Quản lý PL DETAILING',
+          email: currentUser.email ?? null,
+          username: null,
+          role: 'admin',
+          is_active: true,
+          created_at: now,
+          updated_at: now,
+        };
+        // Await full server acknowledgement before exposing profile to UI/CatalogProvider
+        await setDoc(profileRef, profile);
+        await seedInitialCatalogIfEmpty();
+      }
+    }
+
+    return profile;
+  })().finally(() => {
+    directSessionPromise = null;
+  });
+
+  return directSessionPromise;
 }
 
 export async function updateCurrentOperatorName(userId: string, fullName: string): Promise<void> {
@@ -156,7 +169,7 @@ export async function signInWithIdentifier(identifier: string, password: string)
   }
 
   const cred = await signInWithEmailAndPassword(auth, emailToUse, password);
-  const profile = await fetchProfileByUserId(cred.user.uid);
+  const profile = await fetchProfileByUserId(cred.user.uid, false);
 
   if (!profile) {
     await signOut(auth);
@@ -180,7 +193,9 @@ export async function fetchProfileByUserId(
   if (preferCache) {
     try {
       const cached = await getDocFromCache(ref);
-      if (cached.exists()) return cached.data() as Profile;
+      if (cached.exists() && !cached.metadata.hasPendingWrites) {
+        return cached.data() as Profile;
+      }
     } catch {
       // Cache miss — fall back to server
     }
