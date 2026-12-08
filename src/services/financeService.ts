@@ -233,11 +233,6 @@ export async function createManualCashTransaction(
       'Doanh thu dịch vụ được tự động đồng bộ từ đơn hàng PL DETAILING, không ghi nhận thủ công để tránh trùng lặp.'
     );
   }
-  if (input.transaction_type === 'expense' && cleanCat === 'Nhập hàng') {
-    throw new Error(
-      'Khoản chi Nhập hàng được tự động đồng bộ từ Phiếu nhập hàng đã thanh toán. Vui lòng lập phiếu tại mục Nhập hàng.'
-    );
-  }
 
   const txId = generateIdempotencyKey();
 
@@ -323,9 +318,6 @@ export async function updateManualCashTransaction(
   if (amount <= 0) throw new Error('Số tiền phải lớn hơn 0.');
   if (input.transaction_type === 'income' && cleanCat === 'Doanh thu dịch vụ') {
     throw new Error('Không thể chọn danh mục Doanh thu dịch vụ cho giao dịch thủ công.');
-  }
-  if (input.transaction_type === 'expense' && cleanCat === 'Nhập hàng') {
-    throw new Error('Không thể chọn danh mục Nhập hàng cho giao dịch thủ công.');
   }
 
   await runTransaction(db, async (tx) => {

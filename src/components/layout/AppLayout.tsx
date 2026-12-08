@@ -29,7 +29,7 @@ const NAV_ITEMS = [
   { to: '/pos', label: 'Bán hàng', mobileLabel: 'Bán hàng', icon: ShoppingCart },
   { to: '/revenue', label: 'Doanh thu', mobileLabel: 'Doanh thu', icon: BarChart3 },
   { to: '/orders', label: 'Đơn hàng', mobileLabel: 'Đơn hàng', icon: ClipboardList },
-  { to: '/finance', label: 'Kho & Tài chính', mobileLabel: 'Kho & TC', icon: Wallet },
+  { to: '/finance', label: 'Thu chi', mobileLabel: 'Thu chi', icon: Wallet },
   { to: '/settings', label: 'Cài đặt', mobileLabel: 'Cài đặt', icon: Settings },
 ] as const;
 

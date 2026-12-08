@@ -5,13 +5,12 @@ import {
   Banknote,
   Building2,
   Calendar,
-  ChevronDown,
-  ChevronUp,
   Eye,
   Info,
   Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Settings2,
   Trash2,
@@ -40,25 +39,17 @@ import {
   type FinancePeriodPreset,
   type PlCashTransaction,
   type PlFinanceOpeningBalance,
-  type PlProduct,
-  type PlStockIssue,
-  type PlStockReceipt,
 } from '@/types/finance';
 import { cn } from '@/utils/cn';
 import { formatVnDate, formatVnDateTime, getVnNowParts } from '@/utils/date';
-import {
-  computeComprehensiveFinanceSummary,
-  formatQuantity,
-  resolveFinanceDateRange,
-} from '@/utils/finance';
+import { resolveFinanceDateRange } from '@/utils/finance';
 import { formatPaymentMethod, formatVND, parseMoneyInput } from '@/utils/format';
 
 interface CashflowTabProps {
-  products: PlProduct[];
-  receipts: PlStockReceipt[];
-  issues: PlStockIssue[];
   openingBalance: PlFinanceOpeningBalance | null;
   refreshTrigger: number;
+  refreshing?: boolean;
+  onRefresh?: () => Promise<void> | void;
   onDataChanged: () => Promise<void> | void;
 }
 
@@ -72,11 +63,10 @@ const PERIOD_OPTIONS: Array<{ key: FinancePeriodPreset; label: string }> = [
 ];
 
 export function CashflowTab({
-  products,
-  receipts,
-  issues,
   openingBalance,
   refreshTrigger,
+  refreshing = false,
+  onRefresh,
   onDataChanged,
 }: CashflowTabProps) {
   const toast = useToast();
@@ -94,7 +84,6 @@ export function CashflowTab({
     transfer_balance: number;
   } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [showSummaryReport, setShowSummaryReport] = useState(true);
 
   // List filter state
   const [search, setSearch] = useState('');
@@ -140,7 +129,7 @@ export function CashflowTab({
         setTransactions(ledger);
         setCumulativeBalances(balances);
       } catch (err) {
-        toast.error('Không thể tải dữ liệu Thu Chi', formatBackendError(err));
+        toast.error('Không thể tải dữ liệu Thu chi', formatBackendError(err));
       } finally {
         setLoading(false);
       }
@@ -152,29 +141,58 @@ export function CashflowTab({
     void loadLedger(refreshTrigger > 0);
   }, [loadLedger, refreshTrigger]);
 
-  const summary = useMemo(
-    () =>
-      computeComprehensiveFinanceSummary({
-        transactions,
-        receipts,
-        issues,
-        products,
-        openingBalance,
-        cumulativeCashBalances: cumulativeBalances,
-        startDate: dateRange.startDate,
-        endDate: dateRange.endDate,
-      }),
-    [
-      transactions,
-      receipts,
-      issues,
-      products,
-      openingBalance,
-      cumulativeBalances,
-      dateRange.startDate,
-      dateRange.endDate,
-    ]
-  );
+  const summary = useMemo(() => {
+    let serviceRevenue = 0;
+    let otherIncome = 0;
+    let purchaseExpense = 0;
+    let otherExpense = 0;
+    let cashIn = 0;
+    let cashOut = 0;
+    let transferIn = 0;
+    let transferOut = 0;
+
+    for (const tx of transactions) {
+      if (tx.status !== 'active') continue;
+      const amt = Number(tx.amount || 0);
+      if (tx.transaction_type === 'income') {
+        if (tx.source_type === 'order') serviceRevenue += amt;
+        else otherIncome += amt;
+
+        if (tx.payment_method === 'cash') cashIn += amt;
+        else transferIn += amt;
+      } else {
+        if (
+          tx.source_type === 'stock_receipt' ||
+          tx.category === 'Mua hàng / Vật tư' ||
+          tx.category === 'Nhập hàng'
+        ) {
+          purchaseExpense += amt;
+        } else {
+          otherExpense += amt;
+        }
+
+        if (tx.payment_method === 'cash') cashOut += amt;
+        else transferOut += amt;
+      }
+    }
+
+    const totalIncome = serviceRevenue + otherIncome;
+    const totalExpense = purchaseExpense + otherExpense;
+
+    return {
+      service_revenue: serviceRevenue,
+      other_income: otherIncome,
+      total_income: totalIncome,
+      purchase_expense: purchaseExpense,
+      other_expense: otherExpense,
+      total_expense: totalExpense,
+      net_cashflow: totalIncome - totalExpense,
+      cash_net: cashIn - cashOut,
+      transfer_net: transferIn - transferOut,
+      cash_balance: openingBalance ? (cumulativeBalances?.cash_balance ?? null) : null,
+      transfer_balance: openingBalance ? (cumulativeBalances?.transfer_balance ?? null) : null,
+    };
+  }, [transactions, openingBalance, cumulativeBalances]);
 
   const filteredTransactions = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -226,7 +244,12 @@ export function CashflowTab({
     e.preventDefault();
     const amount = parseMoneyInput(txAmountText);
     if (!txDescription.trim()) {
-      toast.warning('Thiếu nội dung', 'Vui lòng nhập nội dung khoản thu/chi.');
+      toast.warning(
+        'Thiếu nội dung',
+        txType === 'expense'
+          ? 'Vui lòng nhập nội dung chi hoặc tên sản phẩm đã mua.'
+          : 'Vui lòng nhập nội dung khoản thu.'
+      );
       return;
     }
     if (amount <= 0) {
@@ -252,7 +275,7 @@ export function CashflowTab({
         const created = await createManualCashTransaction(payload);
         toast.success(
           txType === 'income' ? 'Đã ghi nhận khoản thu' : 'Đã ghi nhận khoản chi',
-          `${created.transaction_code} — ${formatVND(amount)}`
+          `${created.description} — ${formatVND(amount)}`
         );
       }
       setTxModalOpen(false);
@@ -329,23 +352,37 @@ export function CashflowTab({
             <span>Kỳ xem: {dateRange.label}</span>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
-            <button
-              type="button"
-              onClick={() => openCreateModal('income')}
-              className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm shadow-emerald-600/20 transition hover:bg-emerald-700 active:scale-[0.98]"
-            >
-              <Plus className="h-4 w-4" />
-              Ghi nhận Thu
-            </button>
-            <button
-              type="button"
-              onClick={() => openCreateModal('expense')}
-              className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm shadow-rose-600/20 transition hover:bg-rose-700 active:scale-[0.98]"
-            >
-              <Plus className="h-4 w-4" />
-              Ghi nhận Chi
-            </button>
+          <div className="flex items-center gap-2">
+            <div className="grid flex-1 grid-cols-2 gap-2 sm:flex sm:flex-initial sm:items-center">
+              <button
+                type="button"
+                onClick={() => openCreateModal('income')}
+                className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm shadow-emerald-600/20 transition hover:bg-emerald-700 active:scale-[0.98]"
+              >
+                <Plus className="h-4 w-4" />
+                Ghi nhận Thu
+              </button>
+              <button
+                type="button"
+                onClick={() => openCreateModal('expense')}
+                className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm shadow-rose-600/20 transition hover:bg-rose-700 active:scale-[0.98]"
+              >
+                <Plus className="h-4 w-4" />
+                Ghi nhận Chi
+              </button>
+            </div>
+
+            {onRefresh && (
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={() => void onRefresh()}
+                className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-600 transition hover:border-[#0878F9] hover:text-[#0878F9] lg:inline-flex"
+                title="Làm mới"
+              >
+                <RefreshCw className={cn('h-4 w-4', refreshing && 'animate-spin')} />
+              </button>
+            )}
           </div>
         </div>
 
@@ -411,14 +448,14 @@ export function CashflowTab({
             {formatVND(summary.total_income)}
           </p>
           <p className="mt-1 truncate text-[11px] text-slate-500">
-            DV: {formatVND(summary.service_revenue)} · Khác: {formatVND(summary.other_income)}
+            Dịch vụ: {formatVND(summary.service_revenue)} · Khác: {formatVND(summary.other_income)}
           </p>
         </div>
 
         {/* Tổng chi */}
         <div className="rounded-3xl border border-rose-200/70 bg-white p-4 shadow-2xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-slate-500">Tổng chi đã TT</span>
+            <span className="text-xs font-bold text-slate-500">Tổng chi</span>
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
               <TrendingDown className="h-4 w-4" />
             </span>
@@ -427,7 +464,7 @@ export function CashflowTab({
             {formatVND(summary.total_expense)}
           </p>
           <p className="mt-1 truncate text-[11px] text-slate-500">
-            Nhập: {formatVND(summary.paid_import_expense)} · VH: {formatVND(summary.operating_expense)}
+            Mua hàng: {formatVND(summary.purchase_expense)} · Khác: {formatVND(summary.other_expense)}
           </p>
         </div>
 
@@ -449,7 +486,7 @@ export function CashflowTab({
             {formatVND(summary.net_cashflow)}
           </p>
           <p className="mt-1 truncate text-[11px] text-blue-200/80">
-            TM ròng kỳ: {formatVND(summary.cash_in - summary.cash_out)}
+            TM: {formatVND(summary.cash_net)} · CK: {formatVND(summary.transfer_net)}
           </p>
         </div>
 
@@ -492,9 +529,7 @@ export function CashflowTab({
             </div>
           ) : (
             <div className="mt-2">
-              <p className="text-xs font-medium text-slate-500">
-                Chưa cài số dư đầu kỳ.
-              </p>
+              <p className="text-xs font-medium text-slate-500">Chưa cài số dư đầu kỳ.</p>
               <button
                 type="button"
                 onClick={openOpeningBalanceModal}
@@ -507,111 +542,6 @@ export function CashflowTab({
         </div>
       </div>
 
-      {/* Báo cáo tổng hợp (Section 8 — All 10 Indicators) */}
-      <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-2xs">
-        <button
-          type="button"
-          onClick={() => setShowSummaryReport((v) => !v)}
-          className="flex w-full items-center justify-between gap-2 text-left"
-        >
-          <div>
-            <h3 className="text-sm font-extrabold text-[#17243A] sm:text-base">
-              Báo cáo tổng hợp Tài chính & Kho
-            </h3>
-            <p className="text-xs text-slate-500">
-              Tổng hợp dòng tiền, chi phí nhập hàng và giá trị tồn kho theo kỳ lọc
-            </p>
-          </div>
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600">
-            {showSummaryReport ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-          </span>
-        </button>
-
-        {showSummaryReport && (
-          <div className="mt-3.5 space-y-3 border-t border-slate-100 pt-3.5">
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-              <div className="rounded-2xl bg-slate-50 p-3">
-                <p className="text-[11px] font-semibold text-slate-500">Doanh thu dịch vụ</p>
-                <p className="mt-1 text-sm font-extrabold text-emerald-700 tabular-nums">
-                  {formatVND(summary.service_revenue)}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-slate-50 p-3">
-                <p className="text-[11px] font-semibold text-slate-500">Thu khác</p>
-                <p className="mt-1 text-sm font-extrabold text-emerald-700 tabular-nums">
-                  {formatVND(summary.other_income)}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-emerald-50/70 p-3">
-                <p className="text-[11px] font-bold text-emerald-700">Tổng thu</p>
-                <p className="mt-1 text-sm font-black text-emerald-700 tabular-nums">
-                  {formatVND(summary.total_income)}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-slate-50 p-3">
-                <p className="text-[11px] font-semibold text-slate-500">Chi phí vận hành</p>
-                <p className="mt-1 text-sm font-extrabold text-rose-700 tabular-nums">
-                  {formatVND(summary.operating_expense)}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-slate-50 p-3">
-                <p className="text-[11px] font-semibold text-slate-500">Nhập hàng đã TT</p>
-                <p className="mt-1 text-sm font-extrabold text-rose-700 tabular-nums">
-                  {formatVND(summary.paid_import_expense)}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-rose-50/70 p-3">
-                <p className="text-[11px] font-bold text-rose-700">Tổng chi tiền</p>
-                <p className="mt-1 text-sm font-black text-rose-700 tabular-nums">
-                  {formatVND(summary.total_expense)}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-blue-50/80 p-3">
-                <p className="text-[11px] font-bold text-[#0878F9]">Thu - Chi</p>
-                <p
-                  className={cn(
-                    'mt-1 text-sm font-black tabular-nums',
-                    summary.net_cashflow >= 0 ? 'text-[#0878F9]' : 'text-rose-600'
-                  )}
-                >
-                  {summary.net_cashflow >= 0 ? '+' : ''}
-                  {formatVND(summary.net_cashflow)}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-slate-50 p-3">
-                <p className="text-[11px] font-semibold text-slate-500">Giá trị tồn kho</p>
-                <p className="mt-1 text-sm font-extrabold text-[#17243A] tabular-nums">
-                  {formatVND(summary.inventory_value)}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-slate-50 p-3">
-                <p className="text-[11px] font-semibold text-slate-500">Tổng SL nhập (kỳ)</p>
-                <p className="mt-1 text-sm font-extrabold text-[#17243A] tabular-nums">
-                  +{formatQuantity(summary.total_stock_in_qty)}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-slate-50 p-3">
-                <p className="text-[11px] font-semibold text-slate-500">Tổng SL xuất (kỳ)</p>
-                <p className="mt-1 text-sm font-extrabold text-[#17243A] tabular-nums">
-                  -{formatQuantity(summary.total_stock_out_qty)}
-                </p>
-              </div>
-            </div>
-
-            {summary.unpaid_import_payable > 0 && (
-              <div className="flex items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
-                <Info className="h-4 w-4 shrink-0 text-amber-600" />
-                <span>
-                  Công nợ nhập hàng chưa thanh toán trong kỳ:{' '}
-                  <strong className="tabular-nums">{formatVND(summary.unpaid_import_payable)}</strong>{' '}
-                  (không cộng vào Tổng chi tiền cho tới khi thanh toán phiếu nhập).
-                </span>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
       {/* Danh sách Thu Chi */}
       <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-2xs">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -620,7 +550,7 @@ export function CashflowTab({
               Danh sách giao dịch Thu Chi ({filteredTransactions.length})
             </h3>
             <p className="text-xs text-slate-500">
-              Doanh thu đơn hàng & phiếu nhập đã thanh toán được đồng bộ tự động
+              Doanh thu đơn hàng tự động đồng bộ · Bấm Ghi nhận Chi để nhập món hàng/vật tư vừa mua
             </p>
           </div>
 
@@ -657,7 +587,7 @@ export function CashflowTab({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Tìm theo mã giao dịch, nội dung, danh mục..."
+            placeholder="Tìm theo nội dung, món đã mua, mã phiếu, danh mục..."
             className="w-full rounded-2xl border border-slate-200 bg-slate-50 py-2.5 pr-4 pl-10 text-base text-[#17243A] outline-none transition focus:border-[#0878F9] focus:bg-white sm:text-sm"
           />
         </div>
@@ -673,7 +603,7 @@ export function CashflowTab({
               Chưa có giao dịch thu chi trong kỳ đã chọn
             </p>
             <p className="mt-0.5 text-xs text-slate-400">
-              Doanh thu đơn hàng sẽ tự động hiển thị tại đây, hoặc bấm Ghi nhận Thu / Chi.
+              Doanh thu đơn hàng tự động cập nhật tại đây, hoặc bấm Ghi nhận Thu / Chi.
             </p>
           </div>
         ) : (
@@ -719,18 +649,13 @@ export function CashflowTab({
                                 Tự động từ đơn
                               </span>
                             )}
-                            {tx.source_type === 'stock_receipt' && (
-                              <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
-                                Tự động nhập kho
-                              </span>
-                            )}
                             {isCanceled && (
                               <span className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-600">
                                 Đã hủy
                               </span>
                             )}
                           </div>
-                          <p className="mt-0.5 max-w-md truncate text-xs text-slate-600">
+                          <p className="mt-0.5 max-w-md truncate text-xs font-medium text-slate-700">
                             {tx.description}
                           </p>
                         </td>
@@ -844,11 +769,6 @@ export function CashflowTab({
                               Đơn hàng
                             </span>
                           )}
-                          {tx.source_type === 'stock_receipt' && (
-                            <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
-                              Nhập kho
-                            </span>
-                          )}
                           {isCanceled && (
                             <span className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-600">
                               Đã hủy
@@ -928,8 +848,8 @@ export function CashflowTab({
         }
         subtitle={
           txType === 'income'
-            ? 'Doanh thu dịch vụ tự động đồng bộ từ Đơn hàng (không nhập trùng)'
-            : 'Chi nhập hàng tự động đồng bộ từ Phiếu nhập đã thanh toán'
+            ? 'Doanh thu dịch vụ tự động đồng bộ từ Đơn hàng'
+            : 'Tự điền tên sản phẩm / món hàng mua hoặc khoản chi phí'
         }
         maxWidthClass="max-w-lg"
         footer={
@@ -996,20 +916,27 @@ export function CashflowTab({
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
-                {txType === 'income' ? 'Ngày thu *' : 'Ngày chi *'}
-              </label>
-              <input
-                type="date"
-                value={txDate}
-                onChange={(e) => setTxDate(e.target.value)}
-                required
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-base font-semibold text-[#17243A] outline-none focus:border-[#0878F9] focus:bg-white sm:text-sm"
-              />
-            </div>
+          {/* Description first for ultra-fast entry ("Chi mua gì?") */}
+          <div>
+            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+              {txType === 'income' ? 'Nội dung thu *' : 'Chi mua gì / Nội dung chi *'}
+            </label>
+            <input
+              type="text"
+              value={txDescription}
+              onChange={(e) => setTxDescription(e.target.value)}
+              placeholder={
+                txType === 'income'
+                  ? 'VD: Thu hồi công nợ khách A, thu khác...'
+                  : 'VD: Mua 2 can dung dịch rửa xe, 10 khăn microfiber, tiền điện...'
+              }
+              required
+              autoFocus
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-base font-medium text-[#17243A] outline-none focus:border-[#0878F9] focus:bg-white sm:text-sm"
+            />
+          </div>
 
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                 Số tiền (VNĐ) *
@@ -1025,6 +952,19 @@ export function CashflowTab({
                 placeholder="0"
                 required
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-base font-extrabold text-[#17243A] tabular-nums outline-none focus:border-[#0878F9] focus:bg-white sm:text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                {txType === 'income' ? 'Ngày thu *' : 'Ngày chi *'}
+              </label>
+              <input
+                type="date"
+                value={txDate}
+                onChange={(e) => setTxDate(e.target.value)}
+                required
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-base font-semibold text-[#17243A] outline-none focus:border-[#0878F9] focus:bg-white sm:text-sm"
               />
             </div>
           </div>
@@ -1050,24 +990,6 @@ export function CashflowTab({
                 </button>
               ))}
             </div>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
-              {txType === 'income' ? 'Nội dung thu *' : 'Nội dung chi *'}
-            </label>
-            <input
-              type="text"
-              value={txDescription}
-              onChange={(e) => setTxDescription(e.target.value)}
-              placeholder={
-                txType === 'income'
-                  ? 'VD: Thu hồi công nợ khách A...'
-                  : 'VD: Tiền điện tháng này, mua vật tư sửa máy rửa xe...'
-              }
-              required
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-base font-medium text-[#17243A] outline-none focus:border-[#0878F9] focus:bg-white sm:text-sm"
-            />
           </div>
 
           <div>
@@ -1112,7 +1034,7 @@ export function CashflowTab({
               rows={2}
               value={txNote}
               onChange={(e) => setTxNote(e.target.value)}
-              placeholder="Thêm ghi chú nếu cần..."
+              placeholder="Thêm số lượng, nơi mua hoặc ghi chú thêm..."
               className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-base text-[#17243A] outline-none focus:border-[#0878F9] focus:bg-white sm:text-sm"
             />
           </div>
@@ -1207,9 +1129,7 @@ export function CashflowTab({
                 <span className="font-bold text-[#17243A]">
                   {detailTx.source_type === 'order'
                     ? 'Tự động từ Đơn hàng'
-                    : detailTx.source_type === 'stock_receipt'
-                      ? 'Tự động từ Phiếu nhập hàng'
-                      : 'Nhập thủ công'}
+                    : 'Ghi nhận thủ công'}
                 </span>
               </div>
               <div className="pt-2">
@@ -1234,9 +1154,8 @@ export function CashflowTab({
               <div className="flex items-start gap-2 rounded-2xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900">
                 <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#0878F9]" />
                 <span>
-                  Giao dịch này được tạo tự động từ chứng từ gốc (Đơn hàng hoặc Phiếu nhập). Không
-                  thể chỉnh sửa trực tiếp tại Thu chi — nếu cần thay đổi, vui lòng điều chỉnh từ
-                  chứng từ gốc.
+                  Giao dịch doanh thu này được đồng bộ tự động từ Đơn hàng. Nếu cần thay đổi, vui
+                  lòng điều chỉnh tại mục Đơn hàng.
                 </span>
               </div>
             )}
@@ -1321,7 +1240,7 @@ export function CashflowTab({
         </form>
       </Modal>
 
-      {/* Cancel Confirmation Dialog (No mandatory reason input) */}
+      {/* Cancel Confirmation Dialog */}
       <ConfirmDialog
         open={!!cancelTarget}
         onClose={() => setCancelTarget(null)}

@@ -16,6 +16,7 @@ export const MANUAL_INCOME_CATEGORIES = [
 ] as const;
 
 export const MANUAL_EXPENSE_CATEGORIES = [
+  'Mua hàng / Vật tư',
   'Tiền điện nước',
   'Mặt bằng',
   'Nhân công',
