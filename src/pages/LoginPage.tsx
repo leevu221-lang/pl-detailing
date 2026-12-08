@@ -97,7 +97,7 @@ export function LoginPage() {
   const displayError = error || authError;
 
   return (
-    <div className="relative flex min-h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-navy-gradient px-4 py-8 safe-top safe-bottom">
+    <div className="relative flex min-h-[100dvh] w-full flex-col items-center justify-center overflow-hidden bg-navy-gradient px-4 pt-[calc(env(safe-area-inset-top,0px)+2rem)] pb-[calc(env(safe-area-inset-bottom,0px)+2rem)]">
       <div className="pointer-events-none absolute -top-32 -right-32 h-96 w-96 rounded-full bg-[#0878F9]/20 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-32 -left-32 h-96 w-96 rounded-full bg-[#159BFF]/15 blur-3xl" />
 

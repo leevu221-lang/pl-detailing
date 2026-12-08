@@ -126,7 +126,7 @@ export function PosPage() {
     return (
       <div className="flex min-h-[100dvh] flex-col bg-white lg:hidden">
         {/* Dark Navy Header with Back Arrow */}
-        <div className="sticky top-0 z-30 flex items-center justify-between bg-navy-gradient px-4 py-3.5 text-white safe-top shadow-md">
+        <div className="sticky top-0 z-30 flex items-center justify-between bg-navy-gradient px-4 pb-3.5 header-safe-top text-white shadow-md">
           <button
             type="button"
             onClick={() => setMobileCartOpen(false)}
@@ -189,7 +189,7 @@ export function PosPage() {
       {/* =====================================================================
           MOBILE DARK NAVY HEADER (Screen 1 of Reference Mockup)
          ===================================================================== */}
-      <div className="bg-navy-gradient px-4 pt-3 pb-4 text-white safe-top lg:hidden">
+      <div className="bg-navy-gradient px-4 pb-4 header-safe-top text-white lg:hidden">
         <div className="flex items-center justify-between">
           <BrandLogo
             size="sm"

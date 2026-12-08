@@ -3,7 +3,7 @@ import { BrandLogo } from '@/components/ui/BrandLogo';
 
 export function SetupRequiredPage() {
   return (
-    <div className="flex min-h-[100dvh] w-full items-center justify-center bg-navy-gradient px-4 py-8 safe-top safe-bottom">
+    <div className="flex min-h-[100dvh] w-full items-center justify-center bg-navy-gradient px-4 pt-[calc(env(safe-area-inset-top,0px)+2rem)] pb-[calc(env(safe-area-inset-bottom,0px)+2rem)]">
       <div className="w-full max-w-xl rounded-3xl border border-white/10 bg-white p-6 shadow-2xl sm:p-8">
         <div className="mb-6 flex flex-col items-center rounded-2xl bg-navy-gradient px-5 py-6 text-center">
           <BrandLogo size="md" showSubtitle />

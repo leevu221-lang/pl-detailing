@@ -62,6 +62,12 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip bg-[#F4F7FC]">
+      {/* Fixed dark-navy iOS status bar backdrop so notch / Dynamic Island never shows white */}
+      <div
+        aria-hidden="true"
+        className="no-print pointer-events-none fixed top-0 right-0 left-0 z-40 bg-[#0B1425] lg:hidden"
+        style={{ height: 'env(safe-area-inset-top, 0px)' }}
+      />
       {/* ================================================================
           DESKTOP SIDEBAR (>= 1024px) — DARK NAVY #0B1425
          ================================================================ */}

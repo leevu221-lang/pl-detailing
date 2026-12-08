@@ -29,7 +29,7 @@
   body {
     margin: 0;
     padding: 0;
-    background-color: #F4F7FC;
+    background-color: #0B1425;
     color: #17243A;
     min-height: 100dvh;
     max-width: 100vw;
@@ -64,7 +64,7 @@
 
 /* Custom utility classes */
 .bg-navy-gradient {
-  background: linear-gradient(135deg, #0B1425 0%, #12233D 100%);
+  background: linear-gradient(180deg, #0B1425 0%, #12233D 100%);
 }
 
 .bg-electric-gradient {
@@ -73,6 +73,14 @@
 
 .safe-top {
   padding-top: env(safe-area-inset-top, 0px);
+}
+
+.header-safe-top {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 0.875rem);
+}
+
+.toast-safe-top {
+  top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
 }
 
 .safe-bottom {

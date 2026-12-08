@@ -134,7 +134,7 @@ export function RevenuePage() {
   return (
     <div className="flex w-full max-w-full flex-col">
       {/* MOBILE DARK NAVY HEADER (Screen 3 of Reference Mockup) */}
-      <div className="bg-navy-gradient px-4 pt-3.5 pb-4 text-white safe-top lg:hidden">
+      <div className="bg-navy-gradient px-4 pb-4 header-safe-top text-white lg:hidden">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <BarChart3 className="h-5 w-5 text-[#159BFF]" />
