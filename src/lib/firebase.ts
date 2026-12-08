@@ -1,6 +1,12 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import { getStorage, type FirebaseStorage } from 'firebase/storage';
 
 const firebaseConfig = {
@@ -33,10 +39,22 @@ let storageInstance: FirebaseStorage | null = null;
 if (isFirebaseConfigured) {
   appInstance = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
   authInstance = getAuth(appInstance);
-  dbInstance =
-    databaseId && databaseId !== '(default)'
-      ? getFirestore(appInstance, databaseId)
-      : getFirestore(appInstance);
+  try {
+    dbInstance = initializeFirestore(
+      appInstance,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      databaseId && databaseId !== '(default)' ? databaseId : undefined
+    );
+  } catch {
+    dbInstance =
+      databaseId && databaseId !== '(default)'
+        ? getFirestore(appInstance, databaseId)
+        : getFirestore(appInstance);
+  }
   storageInstance = getStorage(appInstance);
 }
 

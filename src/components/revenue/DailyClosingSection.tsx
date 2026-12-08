@@ -3,17 +3,20 @@ import {
   Banknote,
   CalendarCheck2,
   CheckCircle2,
+  Clock,
   Landmark,
   Loader2,
   Lock,
   LockOpen,
   RefreshCw,
+  Sparkles,
 } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import { TableRowsSkeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/hooks/useToast';
 import { formatBackendError } from '@/lib/firebase';
 import {
+  autoClosePastDaysIfNeeded,
   closeDailyRevenue,
   fetchDailyClosingsHistory,
   previewDailyClosing,
@@ -40,18 +43,21 @@ export function DailyClosingSection() {
   const [reopenReason, setReopenReason] = useState('');
   const [reopening, setReopening] = useState(false);
 
-  const loadPreview = useCallback(async (dateStr: string) => {
-    setLoadingPreview(true);
-    try {
-      const data = await previewDailyClosing(dateStr);
-      setPreview(data);
-      setNote(data.existing_closing?.note ?? '');
-    } catch (err) {
-      toast.error('Không thể tải số liệu chốt ngày', formatBackendError(err));
-    } finally {
-      setLoadingPreview(false);
-    }
-  }, [toast]);
+  const loadPreview = useCallback(
+    async (dateStr: string) => {
+      setLoadingPreview(true);
+      try {
+        const data = await previewDailyClosing(dateStr);
+        setPreview(data);
+        setNote(data.existing_closing?.note ?? '');
+      } catch (err) {
+        toast.error('Không thể tải số liệu chốt ngày', formatBackendError(err));
+      } finally {
+        setLoadingPreview(false);
+      }
+    },
+    [toast]
+  );
 
   const loadHistory = useCallback(async () => {
     setLoadingHistory(true);
@@ -65,14 +71,27 @@ export function DailyClosingSection() {
     }
   }, [toast]);
 
+  // Run catch-up auto-close when opening this tab so any finished past days (< today 00:00) are sealed immediately
+  useEffect(() => {
+    let active = true;
+    autoClosePastDaysIfNeeded()
+      .catch(() => [])
+      .finally(() => {
+        if (active) {
+          void Promise.all([loadPreview(selectedDate), loadHistory()]);
+        }
+      });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     void loadPreview(selectedDate);
   }, [selectedDate, loadPreview]);
 
-  useEffect(() => {
-    void loadHistory();
-  }, [loadHistory]);
-
+  const isToday = selectedDate === todayIso;
   const isLocked =
     Boolean(preview?.existing_closing) && preview?.existing_closing?.is_reopened === false;
 
@@ -119,19 +138,44 @@ export function DailyClosingSection() {
 
   return (
     <div className="space-y-5">
-      {/* Daily Closing Action Card */}
+      {/* Auto-Closing Schedule Info Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl bg-navy-gradient px-5 py-4 text-white shadow-lg shadow-[#0B1425]/15">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-electric-gradient text-white shadow-sm">
+            <Clock className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-extrabold sm:text-base">
+                Chế độ tự động chốt doanh thu mỗi ngày
+              </h2>
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 ring-1 ring-emerald-400/30">
+                <Sparkles className="h-3 w-3" />
+                Đang bật • 00:00 – 23:59
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-blue-200/85">
+              Hệ thống tự động tổng hợp và khóa sổ doanh thu đến hết <strong>23:59</strong> hằng ngày (giờ Việt Nam).
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Daily Closing Overview & Optional Early Close Card */}
       <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-electric-gradient text-white shadow-sm">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[#EAF3FF] text-[#0878F9]">
               <CalendarCheck2 className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-extrabold text-[#17243A] sm:text-lg">
-                Chốt doanh thu cuối ngày
-              </h2>
+              <h3 className="text-base font-extrabold text-[#17243A] sm:text-lg">
+                Chi tiết sổ doanh thu ngày {formatVnDate(selectedDate)}
+              </h3>
               <p className="text-xs text-slate-500">
-                Tổng hợp số liệu thực tế từ đơn đã thanh toán theo múi giờ Việt Nam
+                {isToday
+                  ? 'Đang ghi nhận đơn trong ngày (00:00 – 23:59) — Tự động chốt sau 23:59'
+                  : 'Số liệu thực tế từ tất cả đơn đã thanh toán hợp lệ trong ngày'}
               </p>
             </div>
           </div>
@@ -169,9 +213,13 @@ export function DailyClosingSection() {
                   <div className="text-sm text-emerald-900">
                     <p className="font-bold">
                       Ngày {formatVnDate(selectedDate)} đã được chốt doanh thu
+                      {preview.existing_closing.closer_name?.includes('Tự động')
+                        ? ' (Tự động 23:59)'
+                        : ''}
                     </p>
                     <p className="mt-0.5 text-xs text-emerald-700">
-                      Thời gian chốt: {formatVnDateTime(preview.existing_closing.closed_at)}
+                      Thực hiện bởi: <strong>{preview.existing_closing.closer_name}</strong> •{' '}
+                      {formatVnDateTime(preview.existing_closing.closed_at)}
                       {preview.existing_closing.reopen_count > 0 &&
                         ` • Đã mở lại ${preview.existing_closing.reopen_count} lần`}
                     </p>
@@ -196,7 +244,15 @@ export function DailyClosingSection() {
                 </p>
                 <p className="mt-0.5">
                   Lý do mở lại gần nhất: <strong>{preview.existing_closing.reopen_reason}</strong>.
-                  Sau khi hoàn tất điều chỉnh, vui lòng bấm Chốt doanh thu lại bên dưới.
+                  Sau khi hoàn tất điều chỉnh, bạn có thể bấm Chốt lại doanh thu bên dưới.
+                </p>
+              </div>
+            ) : isToday ? (
+              <div className="flex items-center gap-3 rounded-2xl border border-blue-200 bg-blue-50/70 p-3.5 text-xs text-[#12233D]">
+                <Clock className="h-5 w-5 shrink-0 text-[#0878F9]" />
+                <p className="leading-relaxed">
+                  <strong>Hôm nay ({formatVnDate(todayIso)})</strong> sẽ tự động chốt sổ vào{' '}
+                  <strong>23:59</strong>. Không cần thao tác thủ công trừ khi tiệm đóng cửa sớm và muốn khóa sổ ngay.
                 </p>
               </div>
             ) : null}
@@ -265,7 +321,9 @@ export function DailyClosingSection() {
                   ) : (
                     <Lock className="h-4 w-4" />
                   )}
-                  Chốt doanh thu ngày {formatVnDate(selectedDate)}
+                  {isToday
+                    ? 'Chốt sớm ngay'
+                    : `Chốt lại ngày ${formatVnDate(selectedDate)}`}
                 </button>
               </div>
             )}
@@ -277,7 +335,7 @@ export function DailyClosingSection() {
       <div className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-6">
         <h3 className="text-base font-extrabold text-[#17243A]">Lịch sử chốt doanh thu</h3>
         <p className="mt-0.5 text-xs text-slate-500">
-          Các ngày đã chốt được lưu trữ vĩnh viễn và kiểm toán đầy đủ
+          Các ngày tự chốt lúc 23:59 và chốt thủ công đều được lưu trữ vĩnh viễn trên Cloud Firestore
         </p>
 
         {loadingHistory ? (
@@ -286,81 +344,88 @@ export function DailyClosingSection() {
           </div>
         ) : history.length === 0 ? (
           <div className="mt-4 rounded-2xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
-            Chưa có bản ghi chốt doanh thu nào.
+            Chưa có ngày chốt doanh thu nào. Cuối ngày hôm nay (sau 23:59) hệ thống sẽ tự động chốt và lưu tại đây.
           </div>
         ) : (
           <div className="mt-4 space-y-3">
-            {history.map((row) => (
-              <div
-                key={row.id}
-                className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200/80 bg-[#F8FAFE] p-4 sm:flex-row sm:items-center"
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-extrabold text-[#17243A]">
-                      Ngày {formatVnDate(row.closing_date)}
-                    </span>
-                    {row.is_reopened ? (
-                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-700">
-                        Đang mở lại
+            {history.map((row) => {
+              const isAutoClosed = row.closer_name?.includes('Tự động');
+              return (
+                <div
+                  key={row.id}
+                  className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200/80 bg-[#F8FAFE] p-4 sm:flex-row sm:items-center"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-extrabold text-[#17243A]">
+                        Ngày {formatVnDate(row.closing_date)}
                       </span>
-                    ) : (
-                      <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                        Đã khóa sổ
+                      {row.is_reopened ? (
+                        <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-700">
+                          Đang mở lại
+                        </span>
+                      ) : isAutoClosed ? (
+                        <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-bold text-[#0878F9]">
+                          Tự động 23:59
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                          Đã khóa sổ
+                        </span>
+                      )}
+                      <span className="text-xs font-semibold text-slate-500">
+                        {row.total_orders} đơn
                       </span>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      Thực hiện: <strong className="text-[#17243A]">{row.closer_name}</strong> •{' '}
+                      {formatVnDateTime(row.closed_at)}
+                    </p>
+                    {row.note && <p className="text-xs italic text-slate-600">Ghi chú: {row.note}</p>}
+                    {row.reopen_reason && (
+                      <p className="text-xs text-amber-700">
+                        Mở lại ({row.reopen_count} lần): {row.reopen_reason}
+                      </p>
                     )}
-                    <span className="text-xs font-semibold text-slate-500">
-                      {row.total_orders} đơn
-                    </span>
                   </div>
-                  <p className="text-xs text-slate-500">
-                    Người chốt: <strong className="text-[#17243A]">{row.closer_name}</strong> •{' '}
-                    {formatVnDateTime(row.closed_at)}
-                  </p>
-                  {row.note && <p className="text-xs italic text-slate-600">Ghi chú: {row.note}</p>}
-                  {row.reopen_reason && (
-                    <p className="text-xs text-amber-700">
-                      Mở lại ({row.reopen_count} lần): {row.reopen_reason}
-                    </p>
-                  )}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-4 sm:text-right">
-                  <div className="text-xs space-y-0.5">
-                    <p className="text-slate-500">
-                      Tiền mặt:{' '}
-                      <span className="font-bold text-[#17243A] tabular-nums">
-                        {formatVND(row.cash_amount)}
-                      </span>
-                    </p>
-                    <p className="text-slate-500">
-                      Chuyển khoản:{' '}
-                      <span className="font-bold text-[#17243A] tabular-nums">
-                        {formatVND(row.transfer_amount)}
-                      </span>
-                    </p>
+                  <div className="flex flex-wrap items-center gap-4 sm:text-right">
+                    <div className="text-xs space-y-0.5">
+                      <p className="text-slate-500">
+                        Tiền mặt:{' '}
+                        <span className="font-bold text-[#17243A] tabular-nums">
+                          {formatVND(row.cash_amount)}
+                        </span>
+                      </p>
+                      <p className="text-slate-500">
+                        Chuyển khoản:{' '}
+                        <span className="font-bold text-[#17243A] tabular-nums">
+                          {formatVND(row.transfer_amount)}
+                        </span>
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-semibold uppercase text-slate-400">Tổng chốt</p>
+                      <p className="text-base font-black text-[#0878F9] tabular-nums">
+                        {formatVND(row.total_revenue)}
+                      </p>
+                    </div>
+                    {!row.is_reopened && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReopenTargetDate(row.closing_date);
+                          setReopenReason('');
+                        }}
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-amber-400 hover:text-amber-700"
+                      >
+                        Mở lại
+                      </button>
+                    )}
                   </div>
-                  <div>
-                    <p className="text-[11px] font-semibold uppercase text-slate-400">Tổng chốt</p>
-                    <p className="text-base font-black text-[#0878F9] tabular-nums">
-                      {formatVND(row.total_revenue)}
-                    </p>
-                  </div>
-                  {!row.is_reopened && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReopenTargetDate(row.closing_date);
-                        setReopenReason('');
-                      }}
-                      className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-amber-400 hover:text-amber-700"
-                    >
-                      Mở lại
-                    </button>
-                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

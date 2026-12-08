@@ -15,6 +15,7 @@ import { BrandLogo } from '@/components/ui/BrandLogo';
 import { ChangePasswordModal } from '@/components/auth/ChangePasswordModal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { useAuth } from '@/hooks/useAuth';
+import { useAutoDailyClosing } from '@/hooks/useAutoDailyClosing';
 import { useCatalog } from '@/hooks/useCatalog';
 import { useKeyboardOpen } from '@/hooks/useKeyboardOpen';
 import { useOnlineStatus } from '@/hooks/useOnlineStatus';
@@ -32,6 +33,7 @@ const NAV_ITEMS = [
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
   const { profile, isAdmin, isAnonymous, signOut } = useAuth();
+  useAutoDailyClosing();
   const { storeSettings } = useCatalog();
   const isOnline = useOnlineStatus();
   const keyboardOpen = useKeyboardOpen();

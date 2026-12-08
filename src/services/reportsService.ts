@@ -465,3 +465,151 @@ export async function fetchDailyClosingsHistory(maxRows = 60): Promise<DailyClos
     };
   });
 }
+
+/**
+ * Automatically closes any unclosed past Vietnam days (after 23:59:59 Asia/Ho_Chi_Minh).
+ * Ultra-efficient: costs only 1 Firestore read when already caught up through yesterday.
+ * Atomic via runTransaction on `daily_closings/{YYYY-MM-DD}` so multiple devices never duplicate.
+ */
+export async function autoClosePastDaysIfNeeded(): Promise<string[]> {
+  const auth = getFirebaseAuth();
+  const db = getFirebaseDb();
+  const uid = auth.currentUser?.uid;
+  if (!uid) return [];
+
+  const todayIso = getVnNowParts().isoDate;
+  const yesterdayIso = addDaysToIsoDate(todayIso, -1);
+
+  // Fast path (1 read): check the most recent closing date
+  const latestSnap = await getDocs(
+    query(collection(db, 'daily_closings'), orderBy('closing_date', 'desc'), limit(1))
+  );
+
+  let scanStartIso = addDaysToIsoDate(todayIso, -14);
+  if (!latestSnap.empty) {
+    const latestDate = String(latestSnap.docs[0].data()?.closing_date || '');
+    if (latestDate >= yesterdayIso) {
+      return [];
+    }
+    const dayAfterLatest = addDaysToIsoDate(latestDate, 1);
+    if (dayAfterLatest > scanStartIso) {
+      scanStartIso = dayAfterLatest;
+    }
+  }
+
+  if (scanStartIso > yesterdayIso) {
+    return [];
+  }
+
+  // Query all orders in the unclosed past window [scanStartIso 00:00+07, todayIso 00:00+07)
+  const startUtc = new Date(vnDateStartIso(scanStartIso)).toISOString();
+  const endUtc = new Date(vnDateStartIso(todayIso)).toISOString();
+
+  const ordersSnap = await getDocs(
+    query(
+      collection(db, 'orders'),
+      where('created_at', '>=', startUtc),
+      where('created_at', '<', endUtc),
+      orderBy('created_at', 'asc')
+    )
+  );
+
+  // Group paid & completed orders by Vietnam date (YYYY-MM-DD)
+  const totalsByDay = new Map<
+    string,
+    { totalOrders: number; cashAmount: number; transferAmount: number; totalRevenue: number }
+  >();
+
+  ordersSnap.forEach((docSnap) => {
+    const o = docSnap.data() as StoredOrder;
+    if (o.order_status !== 'completed' || o.payment_status !== 'paid') return;
+
+    const dayKey = o.paid_date_vn || getVnNowParts(new Date(o.paid_at || o.created_at)).isoDate;
+    if (dayKey >= todayIso) return;
+
+    const curr = totalsByDay.get(dayKey) ?? {
+      totalOrders: 0,
+      cashAmount: 0,
+      transferAmount: 0,
+      totalRevenue: 0,
+    };
+    const amt = Number(o.final_amount ?? 0);
+    curr.totalOrders += 1;
+    curr.totalRevenue += amt;
+    if (o.payment_method === 'cash') curr.cashAmount += amt;
+    else curr.transferAmount += amt;
+    totalsByDay.set(dayKey, curr);
+  });
+
+  // Also close yesterday (0đ) if store already has previous closing history so daily ledger is unbroken
+  if (!latestSnap.empty && !totalsByDay.has(yesterdayIso)) {
+    totalsByDay.set(yesterdayIso, {
+      totalOrders: 0,
+      cashAmount: 0,
+      transferAmount: 0,
+      totalRevenue: 0,
+    });
+  }
+
+  const datesToClose = Array.from(totalsByDay.keys()).sort();
+  const closedDates: string[] = [];
+
+  for (const dateStr of datesToClose) {
+    const dayTotals = totalsByDay.get(dateStr)!;
+    const closingRef = doc(db, 'daily_closings', dateStr);
+
+    try {
+      const didClose = await runTransaction(db, async (tx) => {
+        const existingSnap = await tx.get(closingRef);
+        // Never overwrite an existing closed or intentionally reopened day!
+        if (existingSnap.exists()) {
+          return false;
+        }
+
+        const nowIso = new Date().toISOString();
+        const record: DailyClosing = {
+          id: dateStr,
+          closing_date: dateStr,
+          total_orders: dayTotals.totalOrders,
+          cash_amount: dayTotals.cashAmount,
+          transfer_amount: dayTotals.transferAmount,
+          total_revenue: dayTotals.totalRevenue,
+          closed_by: uid,
+          closer_name: 'Hệ thống (Tự động 23:59)',
+          closed_at: nowIso,
+          note: 'Tự động chốt doanh thu cuối ngày (00:00 – 23:59)',
+          is_reopened: false,
+          reopened_by: null,
+          reopener_name: null,
+          reopened_at: null,
+          reopen_reason: null,
+          reopen_count: 0,
+        };
+
+        tx.set(closingRef, record);
+
+        const logId = `autoclose_${dateStr}`;
+        tx.set(doc(db, 'audit_logs', logId), {
+          id: logId,
+          user_id: uid,
+          actor_name: 'Hệ thống (Tự động 23:59)',
+          action: 'auto_close_daily_revenue',
+          table_name: 'daily_closings',
+          record_id: dateStr,
+          description: `Tự động chốt doanh thu ngày ${dateStr} (00:00 – 23:59): ${dayTotals.totalOrders} đơn | Tiền mặt: ${formatVND(dayTotals.cashAmount)} | Chuyển khoản: ${formatVND(dayTotals.transferAmount)} | Tổng: ${formatVND(dayTotals.totalRevenue)}`,
+          created_at: nowIso,
+        });
+
+        return true;
+      });
+
+      if (didClose) {
+        closedDates.push(dateStr);
+      }
+    } catch {
+      // If another device closed this exact day concurrently, skip safely
+    }
+  }
+
+  return closedDates;
+}

@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDocs,
+  limit,
   orderBy,
   query,
   runTransaction,
@@ -87,7 +88,12 @@ export async function fetchOrdersPaginated(filter: OrdersFilter): Promise<Pagina
     baseConstraints.push(where('created_at', '<', endUtc));
   }
 
-  const q = query(collection(db, 'orders'), ...baseConstraints, orderBy('created_at', 'desc'));
+  const q = query(
+    collection(db, 'orders'),
+    ...baseConstraints,
+    orderBy('created_at', 'desc'),
+    limit(500)
+  );
   const snap = await getDocs(q);
 
   const searchLower = filter.searchCode.trim().toLowerCase();

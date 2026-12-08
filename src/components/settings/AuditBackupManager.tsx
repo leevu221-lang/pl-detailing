@@ -11,6 +11,7 @@ const ACTION_LABELS: Record<string, string> = {
   create_order: 'Tạo đơn',
   cancel_order: 'Hủy đơn',
   close_daily_revenue: 'Chốt doanh thu',
+  auto_close_daily_revenue: 'Tự chốt 23:59',
   reopen_daily_closing: 'Mở lại ca',
   create_category: 'Thêm danh mục',
   update_category: 'Sửa danh mục',
