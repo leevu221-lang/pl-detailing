@@ -353,24 +353,14 @@ export function CashflowTab({
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="grid flex-1 grid-cols-2 gap-2 sm:flex sm:flex-initial sm:items-center">
-              <button
-                type="button"
-                onClick={() => openCreateModal('income')}
-                className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm shadow-emerald-600/20 transition hover:bg-emerald-700 active:scale-[0.98]"
-              >
-                <Plus className="h-4 w-4" />
-                Ghi nhận Thu
-              </button>
-              <button
-                type="button"
-                onClick={() => openCreateModal('expense')}
-                className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm shadow-rose-600/20 transition hover:bg-rose-700 active:scale-[0.98]"
-              >
-                <Plus className="h-4 w-4" />
-                Ghi nhận Chi
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => openCreateModal('expense')}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-2xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm shadow-rose-600/20 transition hover:bg-rose-700 active:scale-[0.98] sm:flex-initial"
+            >
+              <Plus className="h-4 w-4" />
+              Ghi nhận Chi
+            </button>
 
             {onRefresh && (
               <button
@@ -603,7 +593,7 @@ export function CashflowTab({
               Chưa có giao dịch thu chi trong kỳ đã chọn
             </p>
             <p className="mt-0.5 text-xs text-slate-400">
-              Doanh thu đơn hàng tự động cập nhật tại đây, hoặc bấm Ghi nhận Thu / Chi.
+              Doanh thu đơn hàng tự động cập nhật tại đây, hoặc bấm Ghi nhận Chi.
             </p>
           </div>
         ) : (
@@ -880,42 +870,6 @@ export function CashflowTab({
         }
       >
         <form id="pl-manual-cash-form" onSubmit={handleSaveTx} className="space-y-4">
-          {/* Type Switcher */}
-          {!editingTx && (
-            <div className="grid grid-cols-2 gap-2 rounded-2xl bg-slate-100 p-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setTxType('income');
-                  setTxCategory(MANUAL_INCOME_CATEGORIES[0]);
-                }}
-                className={cn(
-                  'rounded-xl py-2 text-sm font-bold transition',
-                  txType === 'income'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-800'
-                )}
-              >
-                Khoản Thu (+)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTxType('expense');
-                  setTxCategory(MANUAL_EXPENSE_CATEGORIES[0]);
-                }}
-                className={cn(
-                  'rounded-xl py-2 text-sm font-bold transition',
-                  txType === 'expense'
-                    ? 'bg-rose-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-800'
-                )}
-              >
-                Khoản Chi (-)
-              </button>
-            </div>
-          )}
-
           {/* Description first for ultra-fast entry ("Chi mua gì?") */}
           <div>
             <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
