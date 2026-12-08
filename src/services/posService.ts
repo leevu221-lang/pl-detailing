@@ -3,6 +3,7 @@ import { getFirebaseAuth, getFirebaseDb } from '@/lib/firebase';
 import type { Combo, Order, OrderItem, Profile, Service } from '@/types/database';
 import type { CheckoutPayload, CheckoutResult } from '@/types/pos';
 import { getVnNowParts } from '@/utils/date';
+import { invalidateOrderRelatedCaches } from '@/utils/dataCache';
 import { formatVND } from '@/utils/format';
 
 /**
@@ -35,7 +36,7 @@ export async function submitPosOrder(payload: CheckoutPayload): Promise<Checkout
   const orderId = payload.idempotency_key;
   const paidDateVn = getVnNowParts().isoDate;
 
-  return runTransaction(db, async (tx) => {
+  const result = await runTransaction(db, async (tx) => {
     // 1. Verify profile & active permission
     const profileSnap = await tx.get(doc(db, 'profiles', uid));
     if (!profileSnap.exists()) {
@@ -268,4 +269,8 @@ export async function submitPosOrder(payload: CheckoutPayload): Promise<Checkout
       creator_name: profile.full_name,
     };
   });
+
+  // Invalidate Orders / Revenue / Closing caches so tabs reflect new order immediately
+  invalidateOrderRelatedCaches();
+  return result;
 }

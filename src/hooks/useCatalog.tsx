@@ -12,8 +12,8 @@ interface CatalogContextValue {
   storeSettings: StoreSettings | null;
   loading: boolean;
   error: string | null;
-  refreshCatalog: () => Promise<void>;
-  refreshStoreSettings: () => Promise<void>;
+  refreshCatalog: (forceServer?: boolean) => Promise<void>;
+  refreshStoreSettings: (forceServer?: boolean) => Promise<void>;
 }
 
 const CatalogContext = createContext<CatalogContextValue | null>(null);
@@ -30,11 +30,11 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const loadedForUserRef = useRef<string | null>(null);
 
-  const refreshCatalog = useCallback(async () => {
+  const refreshCatalog = useCallback(async (forceServer = true) => {
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchActiveCatalog();
+      const data = await fetchActiveCatalog(forceServer);
       setCatalog(data);
     } catch (err) {
       setError(formatBackendError(err, 'Không thể tải danh mục và bảng giá dịch vụ.'));
@@ -43,9 +43,9 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const refreshStoreSettings = useCallback(async () => {
+  const refreshStoreSettings = useCallback(async (forceServer = true) => {
     try {
-      const settings = await fetchStoreSettings();
+      const settings = await fetchStoreSettings(forceServer);
       setStoreSettings(settings);
     } catch {
       // Keep previous settings on transient error
@@ -65,8 +65,37 @@ export function CatalogProvider({ children }: { children: React.ReactNode }) {
     }
 
     loadedForUserRef.current = profile.user_id;
-    void Promise.all([refreshCatalog(), refreshStoreSettings()]);
-  }, [profile, refreshCatalog, refreshStoreSettings]);
+
+    // Step 1: Load instantly from IndexedDB cache (0ms wait on repeat visits)
+    let active = true;
+    setLoading(true);
+    Promise.all([fetchActiveCatalog(false), fetchStoreSettings(false)])
+      .then(([catData, settingsData]) => {
+        if (!active) return;
+        setCatalog(catData);
+        setStoreSettings(settingsData);
+        setError(null);
+        setLoading(false);
+
+        // Step 2: Single silent background sync from server once per session so price updates on other devices show up cleanly
+        void Promise.all([fetchActiveCatalog(true), fetchStoreSettings(true)])
+          .then(([freshCat, freshSettings]) => {
+            if (!active) return;
+            setCatalog(freshCat);
+            setStoreSettings(freshSettings);
+          })
+          .catch(() => undefined);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(formatBackendError(err, 'Không thể tải danh mục và bảng giá dịch vụ.'));
+        setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [profile]);
 
   return (
     <CatalogContext.Provider

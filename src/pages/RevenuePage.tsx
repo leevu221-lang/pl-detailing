@@ -79,29 +79,33 @@ export function RevenuePage() {
     [preset, selectedDate, selectedMonth, selectedYear, customStart, customEnd]
   );
 
-  const loadReport = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchRevenueReport(
-        resolvedRange.startIso,
-        resolvedRange.endIso,
-        resolvedRange.granularity,
-        isAdmin
-      );
-      setReport(data);
-    } catch (err) {
-      const msg = formatBackendError(err, 'Không thể tải báo cáo doanh thu.');
-      setError(msg);
-      toast.error('Lỗi tải doanh thu', msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [resolvedRange.startIso, resolvedRange.endIso, resolvedRange.granularity, isAdmin, toast]);
+  const loadReport = useCallback(
+    async (forceRefresh = false) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const data = await fetchRevenueReport(
+          resolvedRange.startIso,
+          resolvedRange.endIso,
+          resolvedRange.granularity,
+          isAdmin,
+          forceRefresh
+        );
+        setReport(data);
+      } catch (err) {
+        const msg = formatBackendError(err, 'Không thể tải báo cáo doanh thu.');
+        setError(msg);
+        toast.error('Lỗi tải doanh thu', msg);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [resolvedRange.startIso, resolvedRange.endIso, resolvedRange.granularity, isAdmin, toast]
+  );
 
   useEffect(() => {
     if (activeTab === 'analytics') {
-      void loadReport();
+      void loadReport(false);
     }
   }, [activeTab, loadReport]);
 
@@ -147,7 +151,7 @@ export function RevenuePage() {
           </div>
           <button
             type="button"
-            onClick={() => void loadReport()}
+            onClick={() => void loadReport(true)}
             className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-blue-100"
             aria-label="Làm mới báo cáo"
           >
@@ -307,7 +311,7 @@ export function RevenuePage() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => void loadReport()}
+                  onClick={() => void loadReport(true)}
                   className="hidden lg:inline-flex items-center gap-1.5 font-semibold text-[#0878F9] hover:underline"
                 >
                   <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />

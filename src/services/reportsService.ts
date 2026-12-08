@@ -20,8 +20,14 @@ import type {
   TopSellingItem,
 } from '@/types/reports';
 import { addDaysToIsoDate, getVnNowParts, vnDateStartIso } from '@/utils/date';
+import { cachedFetch, invalidateOrderRelatedCaches } from '@/utils/dataCache';
 import { formatVND } from '@/utils/format';
 import { generateIdempotencyKey } from '@/utils/pricing';
+
+const REPORT_CACHE_TTL_MS = 3 * 60 * 1000; // 3 phút — tự hủy ngay khi tạo/hủy đơn
+const CLOSING_CACHE_TTL_MS = 5 * 60 * 1000;
+let autoCloseCheckedForVnDate: string | null = null;
+let autoCloseInFlight: Promise<string[]> | null = null;
 
 type StoredOrder = Order & {
   items?: OrderItem[];
@@ -58,25 +64,37 @@ export async function fetchRevenueReport(
   startIso: string,
   endIso: string,
   granularity: ReportGranularity,
-  isAdmin: boolean
+  isAdmin: boolean,
+  forceRefresh = false
 ): Promise<RevenueReport> {
   const auth = getFirebaseAuth();
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Phiên đăng nhập không hợp lệ.');
 
-  const startMs = new Date(startIso).getTime();
-  const endMs = new Date(endIso).getTime();
-  const durationMs = endMs - startMs;
+  const cacheKey = `revenue:${isAdmin ? 'all' : uid}:${startIso}:${endIso}:${granularity}`;
 
-  const startUtc = new Date(startMs).toISOString();
-  const endUtc = new Date(endMs).toISOString();
-  const prevStartUtc = new Date(startMs - durationMs).toISOString();
-  const prevEndUtc = startUtc;
+  return cachedFetch(
+    cacheKey,
+    REPORT_CACHE_TTL_MS,
+    async () => {
+      const startMs = new Date(startIso).getTime();
+      const endMs = new Date(endIso).getTime();
+      const durationMs = endMs - startMs;
 
-  const [orders, prevOrders] = await Promise.all([
-    fetchEligibleOrdersForRange(startUtc, endUtc, isAdmin, uid),
-    fetchEligibleOrdersForRange(prevStartUtc, prevEndUtc, isAdmin, uid),
-  ]);
+      const startUtc = new Date(startMs).toISOString();
+      const endUtc = new Date(endMs).toISOString();
+
+      // Only query previous equivalent period for <= 31-day windows to halve Firestore reads on yearly reports
+      const shouldFetchPrev = granularity !== 'month' && durationMs <= 32 * 24 * 60 * 60 * 1000;
+      const prevStartUtc = new Date(startMs - durationMs).toISOString();
+      const prevEndUtc = startUtc;
+
+      const [orders, prevOrders] = await Promise.all([
+        fetchEligibleOrdersForRange(startUtc, endUtc, isAdmin, uid),
+        shouldFetchPrev
+          ? fetchEligibleOrdersForRange(prevStartUtc, prevEndUtc, isAdmin, uid)
+          : Promise.resolve([] as StoredOrder[]),
+      ]);
 
   let totalRevenue = 0;
   let totalDiscount = 0;
@@ -229,24 +247,27 @@ export async function fetchRevenueReport(
     { payment_method: 'transfer', order_count: transferCount, revenue: transferRevenue },
   ];
 
-  return {
-    summary: {
-      total_revenue: totalRevenue,
-      total_orders: totalOrders,
-      avg_order_value: avgOrderValue,
-      total_discount: totalDiscount,
-      service_revenue: serviceRevenue,
-      combo_revenue: comboRevenue,
-      cash_revenue: cashRevenue,
-      transfer_revenue: transferRevenue,
-      prev_total_revenue: prevTotalRevenue,
-      scope: isAdmin ? 'all' : 'own',
+      return {
+        summary: {
+          total_revenue: totalRevenue,
+          total_orders: totalOrders,
+          avg_order_value: avgOrderValue,
+          total_discount: totalDiscount,
+          service_revenue: serviceRevenue,
+          combo_revenue: comboRevenue,
+          cash_revenue: cashRevenue,
+          transfer_revenue: transferRevenue,
+          prev_total_revenue: prevTotalRevenue,
+          scope: isAdmin ? 'all' : 'own',
+        },
+        chart_data: Array.from(bucketMap.values()),
+        top_services: toTopList(serviceAgg),
+        top_combos: toTopList(comboAgg),
+        payment_breakdown: paymentBreakdown,
+      };
     },
-    chart_data: Array.from(bucketMap.values()),
-    top_services: toTopList(serviceAgg),
-    top_combos: toTopList(comboAgg),
-    payment_breakdown: paymentBreakdown,
-  };
+    forceRefresh
+  );
 }
 
 // ============================================================================
@@ -290,22 +311,32 @@ async function computeDayTotals(closingDate: string) {
   return { totalOrders, canceledOrders, cashAmount, transferAmount, totalRevenue };
 }
 
-export async function previewDailyClosing(closingDate: string): Promise<DailyClosingPreview> {
-  const db = getFirebaseDb();
-  const [totals, existingSnap] = await Promise.all([
-    computeDayTotals(closingDate),
-    getDoc(doc(db, 'daily_closings', closingDate)),
-  ]);
+export async function previewDailyClosing(
+  closingDate: string,
+  forceRefresh = false
+): Promise<DailyClosingPreview> {
+  return cachedFetch(
+    `closing:preview:${closingDate}`,
+    CLOSING_CACHE_TTL_MS,
+    async () => {
+      const db = getFirebaseDb();
+      const [totals, existingSnap] = await Promise.all([
+        computeDayTotals(closingDate),
+        getDoc(doc(db, 'daily_closings', closingDate)),
+      ]);
 
-  return {
-    closing_date: closingDate,
-    total_orders: totals.totalOrders,
-    canceled_orders: totals.canceledOrders,
-    cash_amount: totals.cashAmount,
-    transfer_amount: totals.transferAmount,
-    total_revenue: totals.totalRevenue,
-    existing_closing: existingSnap.exists() ? (existingSnap.data() as DailyClosing) : null,
-  };
+      return {
+        closing_date: closingDate,
+        total_orders: totals.totalOrders,
+        canceled_orders: totals.canceledOrders,
+        cash_amount: totals.cashAmount,
+        transfer_amount: totals.transferAmount,
+        total_revenue: totals.totalRevenue,
+        existing_closing: existingSnap.exists() ? (existingSnap.data() as DailyClosing) : null,
+      };
+    },
+    forceRefresh
+  );
 }
 
 export async function closeDailyRevenue(closingDate: string, note: string): Promise<DailyClosing> {
@@ -321,7 +352,7 @@ export async function closeDailyRevenue(closingDate: string, note: string): Prom
 
   const totals = await computeDayTotals(closingDate);
 
-  return runTransaction(db, async (tx) => {
+  const result = await runTransaction(db, async (tx) => {
     const profileSnap = await tx.get(doc(db, 'profiles', uid));
     if (!profileSnap.exists()) throw new Error('Không tìm thấy hồ sơ Quản trị viên.');
     const adminProfile = profileSnap.data() as Profile;
@@ -379,6 +410,9 @@ export async function closeDailyRevenue(closingDate: string, note: string): Prom
 
     return record;
   });
+
+  invalidateOrderRelatedCaches();
+  return result;
 }
 
 export async function reopenDailyClosing(closingDate: string, reason: string): Promise<DailyClosing> {
@@ -392,7 +426,7 @@ export async function reopenDailyClosing(closingDate: string, reason: string): P
     throw new Error('Vui lòng nhập lý do mở lại ca (tối thiểu 3 ký tự).');
   }
 
-  return runTransaction(db, async (tx) => {
+  const result = await runTransaction(db, async (tx) => {
     const profileSnap = await tx.get(doc(db, 'profiles', uid));
     if (!profileSnap.exists()) throw new Error('Không tìm thấy hồ sơ Quản trị viên.');
     const adminProfile = profileSnap.data() as Profile;
@@ -445,171 +479,198 @@ export async function reopenDailyClosing(closingDate: string, reason: string): P
 
     return updated;
   });
+
+  invalidateOrderRelatedCaches();
+  return result;
 }
 
-export async function fetchDailyClosingsHistory(maxRows = 60): Promise<DailyClosing[]> {
-  const db = getFirebaseDb();
-  const snap = await getDocs(
-    query(collection(db, 'daily_closings'), orderBy('closing_date', 'desc'), limit(maxRows))
+export async function fetchDailyClosingsHistory(
+  maxRows = 60,
+  forceRefresh = false
+): Promise<DailyClosing[]> {
+  return cachedFetch(
+    `closing:history:${maxRows}`,
+    CLOSING_CACHE_TTL_MS,
+    async () => {
+      const db = getFirebaseDb();
+      const snap = await getDocs(
+        query(collection(db, 'daily_closings'), orderBy('closing_date', 'desc'), limit(maxRows))
+      );
+      return snap.docs.map((d) => {
+        const row = d.data() as DailyClosing;
+        return {
+          ...row,
+          id: d.id,
+          cash_amount: Number(row.cash_amount ?? 0),
+          transfer_amount: Number(row.transfer_amount ?? 0),
+          total_revenue: Number(row.total_revenue ?? 0),
+          closer_name: row.closer_name || 'Quản trị viên',
+          reopener_name: row.reopener_name ?? null,
+        };
+      });
+    },
+    forceRefresh
   );
-  return snap.docs.map((d) => {
-    const row = d.data() as DailyClosing;
-    return {
-      ...row,
-      id: d.id,
-      cash_amount: Number(row.cash_amount ?? 0),
-      transfer_amount: Number(row.transfer_amount ?? 0),
-      total_revenue: Number(row.total_revenue ?? 0),
-      closer_name: row.closer_name || 'Quản trị viên',
-      reopener_name: row.reopener_name ?? null,
-    };
-  });
 }
 
 /**
  * Automatically closes any unclosed past Vietnam days (after 23:59:59 Asia/Ho_Chi_Minh).
- * Ultra-efficient: costs only 1 Firestore read when already caught up through yesterday.
- * Atomic via runTransaction on `daily_closings/{YYYY-MM-DD}` so multiple devices never duplicate.
+ * Deduplicated strictly to ONCE per Vietnam day per session (0 redundant calls).
  */
 export async function autoClosePastDaysIfNeeded(): Promise<string[]> {
-  const auth = getFirebaseAuth();
-  const db = getFirebaseDb();
-  const uid = auth.currentUser?.uid;
-  if (!uid) return [];
-
   const todayIso = getVnNowParts().isoDate;
-  const yesterdayIso = addDaysToIsoDate(todayIso, -1);
-
-  // Fast path (1 read): check the most recent closing date
-  const latestSnap = await getDocs(
-    query(collection(db, 'daily_closings'), orderBy('closing_date', 'desc'), limit(1))
-  );
-
-  let scanStartIso = addDaysToIsoDate(todayIso, -14);
-  if (!latestSnap.empty) {
-    const latestDate = String(latestSnap.docs[0].data()?.closing_date || '');
-    if (latestDate >= yesterdayIso) {
-      return [];
-    }
-    const dayAfterLatest = addDaysToIsoDate(latestDate, 1);
-    if (dayAfterLatest > scanStartIso) {
-      scanStartIso = dayAfterLatest;
-    }
-  }
-
-  if (scanStartIso > yesterdayIso) {
+  if (autoCloseCheckedForVnDate === todayIso) {
     return [];
   }
-
-  // Query all orders in the unclosed past window [scanStartIso 00:00+07, todayIso 00:00+07)
-  const startUtc = new Date(vnDateStartIso(scanStartIso)).toISOString();
-  const endUtc = new Date(vnDateStartIso(todayIso)).toISOString();
-
-  const ordersSnap = await getDocs(
-    query(
-      collection(db, 'orders'),
-      where('created_at', '>=', startUtc),
-      where('created_at', '<', endUtc),
-      orderBy('created_at', 'asc')
-    )
-  );
-
-  // Group paid & completed orders by Vietnam date (YYYY-MM-DD)
-  const totalsByDay = new Map<
-    string,
-    { totalOrders: number; cashAmount: number; transferAmount: number; totalRevenue: number }
-  >();
-
-  ordersSnap.forEach((docSnap) => {
-    const o = docSnap.data() as StoredOrder;
-    if (o.order_status !== 'completed' || o.payment_status !== 'paid') return;
-
-    const dayKey = o.paid_date_vn || getVnNowParts(new Date(o.paid_at || o.created_at)).isoDate;
-    if (dayKey >= todayIso) return;
-
-    const curr = totalsByDay.get(dayKey) ?? {
-      totalOrders: 0,
-      cashAmount: 0,
-      transferAmount: 0,
-      totalRevenue: 0,
-    };
-    const amt = Number(o.final_amount ?? 0);
-    curr.totalOrders += 1;
-    curr.totalRevenue += amt;
-    if (o.payment_method === 'cash') curr.cashAmount += amt;
-    else curr.transferAmount += amt;
-    totalsByDay.set(dayKey, curr);
-  });
-
-  // Also close yesterday (0đ) if store already has previous closing history so daily ledger is unbroken
-  if (!latestSnap.empty && !totalsByDay.has(yesterdayIso)) {
-    totalsByDay.set(yesterdayIso, {
-      totalOrders: 0,
-      cashAmount: 0,
-      transferAmount: 0,
-      totalRevenue: 0,
-    });
+  if (autoCloseInFlight) {
+    return autoCloseInFlight;
   }
 
-  const datesToClose = Array.from(totalsByDay.keys()).sort();
-  const closedDates: string[] = [];
+  autoCloseInFlight = (async () => {
+    const auth = getFirebaseAuth();
+    const db = getFirebaseDb();
+    const uid = auth.currentUser?.uid;
+    if (!uid) return [];
 
-  for (const dateStr of datesToClose) {
-    const dayTotals = totalsByDay.get(dateStr)!;
-    const closingRef = doc(db, 'daily_closings', dateStr);
+    const yesterdayIso = addDaysToIsoDate(todayIso, -1);
 
-    try {
-      const didClose = await runTransaction(db, async (tx) => {
-        const existingSnap = await tx.get(closingRef);
-        // Never overwrite an existing closed or intentionally reopened day!
-        if (existingSnap.exists()) {
-          return false;
-        }
+    // Fast path (1 read): check the most recent closing date
+    const latestSnap = await getDocs(
+      query(collection(db, 'daily_closings'), orderBy('closing_date', 'desc'), limit(1))
+    );
 
-        const nowIso = new Date().toISOString();
-        const record: DailyClosing = {
-          id: dateStr,
-          closing_date: dateStr,
-          total_orders: dayTotals.totalOrders,
-          cash_amount: dayTotals.cashAmount,
-          transfer_amount: dayTotals.transferAmount,
-          total_revenue: dayTotals.totalRevenue,
-          closed_by: uid,
-          closer_name: 'Hệ thống (Tự động 23:59)',
-          closed_at: nowIso,
-          note: 'Tự động chốt doanh thu cuối ngày (00:00 – 23:59)',
-          is_reopened: false,
-          reopened_by: null,
-          reopener_name: null,
-          reopened_at: null,
-          reopen_reason: null,
-          reopen_count: 0,
-        };
+    let scanStartIso = addDaysToIsoDate(todayIso, -14);
+    if (!latestSnap.empty) {
+      const latestDate = String(latestSnap.docs[0].data()?.closing_date || '');
+      if (latestDate >= yesterdayIso) {
+        autoCloseCheckedForVnDate = todayIso;
+        return [];
+      }
+      const dayAfterLatest = addDaysToIsoDate(latestDate, 1);
+      if (dayAfterLatest > scanStartIso) {
+        scanStartIso = dayAfterLatest;
+      }
+    }
 
-        tx.set(closingRef, record);
+    if (scanStartIso > yesterdayIso) {
+      autoCloseCheckedForVnDate = todayIso;
+      return [];
+    }
 
-        const logId = `autoclose_${dateStr}`;
-        tx.set(doc(db, 'audit_logs', logId), {
-          id: logId,
-          user_id: uid,
-          actor_name: 'Hệ thống (Tự động 23:59)',
-          action: 'auto_close_daily_revenue',
-          table_name: 'daily_closings',
-          record_id: dateStr,
-          description: `Tự động chốt doanh thu ngày ${dateStr} (00:00 – 23:59): ${dayTotals.totalOrders} đơn | Tiền mặt: ${formatVND(dayTotals.cashAmount)} | Chuyển khoản: ${formatVND(dayTotals.transferAmount)} | Tổng: ${formatVND(dayTotals.totalRevenue)}`,
-          created_at: nowIso,
+    const startUtc = new Date(vnDateStartIso(scanStartIso)).toISOString();
+    const endUtc = new Date(vnDateStartIso(todayIso)).toISOString();
+
+    const ordersSnap = await getDocs(
+      query(
+        collection(db, 'orders'),
+        where('created_at', '>=', startUtc),
+        where('created_at', '<', endUtc),
+        orderBy('created_at', 'asc')
+      )
+    );
+
+    const totalsByDay = new Map<
+      string,
+      { totalOrders: number; cashAmount: number; transferAmount: number; totalRevenue: number }
+    >();
+
+    ordersSnap.forEach((docSnap) => {
+      const o = docSnap.data() as StoredOrder;
+      if (o.order_status !== 'completed' || o.payment_status !== 'paid') return;
+
+      const dayKey = o.paid_date_vn || getVnNowParts(new Date(o.paid_at || o.created_at)).isoDate;
+      if (dayKey >= todayIso) return;
+
+      const curr = totalsByDay.get(dayKey) ?? {
+        totalOrders: 0,
+        cashAmount: 0,
+        transferAmount: 0,
+        totalRevenue: 0,
+      };
+      const amt = Number(o.final_amount ?? 0);
+      curr.totalOrders += 1;
+      curr.totalRevenue += amt;
+      if (o.payment_method === 'cash') curr.cashAmount += amt;
+      else curr.transferAmount += amt;
+      totalsByDay.set(dayKey, curr);
+    });
+
+    if (!latestSnap.empty && !totalsByDay.has(yesterdayIso)) {
+      totalsByDay.set(yesterdayIso, {
+        totalOrders: 0,
+        cashAmount: 0,
+        transferAmount: 0,
+        totalRevenue: 0,
+      });
+    }
+
+    const datesToClose = Array.from(totalsByDay.keys()).sort();
+    const closedDates: string[] = [];
+
+    for (const dateStr of datesToClose) {
+      const dayTotals = totalsByDay.get(dateStr)!;
+      const closingRef = doc(db, 'daily_closings', dateStr);
+
+      try {
+        const didClose = await runTransaction(db, async (tx) => {
+          const existingSnap = await tx.get(closingRef);
+          if (existingSnap.exists()) {
+            return false;
+          }
+
+          const nowIso = new Date().toISOString();
+          const record: DailyClosing = {
+            id: dateStr,
+            closing_date: dateStr,
+            total_orders: dayTotals.totalOrders,
+            cash_amount: dayTotals.cashAmount,
+            transfer_amount: dayTotals.transferAmount,
+            total_revenue: dayTotals.totalRevenue,
+            closed_by: uid,
+            closer_name: 'Hệ thống (Tự động 23:59)',
+            closed_at: nowIso,
+            note: 'Tự động chốt doanh thu cuối ngày (00:00 – 23:59)',
+            is_reopened: false,
+            reopened_by: null,
+            reopener_name: null,
+            reopened_at: null,
+            reopen_reason: null,
+            reopen_count: 0,
+          };
+
+          tx.set(closingRef, record);
+
+          const logId = `autoclose_${dateStr}`;
+          tx.set(doc(db, 'audit_logs', logId), {
+            id: logId,
+            user_id: uid,
+            actor_name: 'Hệ thống (Tự động 23:59)',
+            action: 'auto_close_daily_revenue',
+            table_name: 'daily_closings',
+            record_id: dateStr,
+            description: `Tự động chốt doanh thu ngày ${dateStr} (00:00 – 23:59): ${dayTotals.totalOrders} đơn | Tiền mặt: ${formatVND(dayTotals.cashAmount)} | Chuyển khoản: ${formatVND(dayTotals.transferAmount)} | Tổng: ${formatVND(dayTotals.totalRevenue)}`,
+            created_at: nowIso,
+          });
+
+          return true;
         });
 
-        return true;
-      });
-
-      if (didClose) {
-        closedDates.push(dateStr);
+        if (didClose) {
+          closedDates.push(dateStr);
+        }
+      } catch {
+        // Concurrent close by another device — skip safely
       }
-    } catch {
-      // If another device closed this exact day concurrently, skip safely
     }
-  }
 
-  return closedDates;
+    autoCloseCheckedForVnDate = todayIso;
+    if (closedDates.length > 0) {
+      invalidateOrderRelatedCaches();
+    }
+    return closedDates;
+  })().finally(() => {
+    autoCloseInFlight = null;
+  });
+
+  return autoCloseInFlight;
 }

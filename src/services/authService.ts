@@ -7,10 +7,18 @@ import {
   signOut,
   updatePassword,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import {
+  doc,
+  getDoc,
+  getDocFromCache,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
 import { AUTH_USERNAME_DOMAIN, getFirebaseAuth, getFirebaseDb } from '@/lib/firebase';
 import { seedInitialCatalogIfEmpty } from '@/services/seedService';
 import type { Profile } from '@/types/database';
+import { invalidateSettingsCaches } from '@/utils/dataCache';
 
 export async function checkSystemInitialized(): Promise<boolean> {
   const db = getFirebaseDb();
@@ -36,29 +44,40 @@ export async function ensureDirectAccessSession(): Promise<Profile> {
 
   const uid = currentUser.uid;
   const profileRef = doc(db, 'profiles', uid);
-  const existingSnap = await getDoc(profileRef);
 
-  let profile: Profile;
-  if (existingSnap.exists()) {
-    profile = existingSnap.data() as Profile;
-  } else {
-    const now = new Date().toISOString();
-    profile = {
-      id: uid,
-      user_id: uid,
-      full_name: 'Quản lý PL DETAILING',
-      email: currentUser.email ?? null,
-      username: null,
-      role: 'admin',
-      is_active: true,
-      created_at: now,
-      updated_at: now,
-    };
-    await setDoc(profileRef, profile);
+  // Fast cache-first read for returning sessions (0ms network wait)
+  let profile: Profile | null = null;
+  try {
+    const cachedSnap = await getDocFromCache(profileRef);
+    if (cachedSnap.exists()) {
+      profile = cachedSnap.data() as Profile;
+    }
+  } catch {
+    // Not in local cache yet — fetch from Firestore server below
   }
 
-  // Ensure initial PL DETAILING catalog (4 categories, 14 services, 4 combos, store settings) exists
-  await seedInitialCatalogIfEmpty();
+  if (!profile) {
+    const existingSnap = await getDoc(profileRef);
+    if (existingSnap.exists()) {
+      profile = existingSnap.data() as Profile;
+    } else {
+      const now = new Date().toISOString();
+      profile = {
+        id: uid,
+        user_id: uid,
+        full_name: 'Quản lý PL DETAILING',
+        email: currentUser.email ?? null,
+        username: null,
+        role: 'admin',
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      };
+      await setDoc(profileRef, profile);
+      // Seed initial catalog only on fresh setup
+      await seedInitialCatalogIfEmpty();
+    }
+  }
 
   return profile;
 }
@@ -71,6 +90,7 @@ export async function updateCurrentOperatorName(userId: string, fullName: string
     full_name: cleanName,
     updated_at: new Date().toISOString(),
   });
+  invalidateSettingsCaches();
 }
 
 export async function bootstrapFirstAdmin(input: {
@@ -151,9 +171,21 @@ export async function signInWithIdentifier(identifier: string, password: string)
   return profile;
 }
 
-export async function fetchProfileByUserId(userId: string): Promise<Profile | null> {
+export async function fetchProfileByUserId(
+  userId: string,
+  preferCache = true
+): Promise<Profile | null> {
   const db = getFirebaseDb();
-  const snap = await getDoc(doc(db, 'profiles', userId));
+  const ref = doc(db, 'profiles', userId);
+  if (preferCache) {
+    try {
+      const cached = await getDocFromCache(ref);
+      if (cached.exists()) return cached.data() as Profile;
+    } catch {
+      // Cache miss — fall back to server
+    }
+  }
+  const snap = await getDoc(ref);
   if (!snap.exists()) return null;
   return snap.data() as Profile;
 }

@@ -12,32 +12,21 @@ import { getFirebaseAuth, getFirebaseDb } from '@/lib/firebase';
 import type {
   Order,
   OrderItem,
-  OrderStatus,
   OrderWithDetails,
-  PaymentMethod,
   Profile,
 } from '@/types/database';
+import { cachedFetch, invalidateOrderRelatedCaches } from '@/utils/dataCache';
 import { addDaysToIsoDate, vnDateStartIso } from '@/utils/date';
 import { formatVND } from '@/utils/format';
 import { generateIdempotencyKey } from '@/utils/pricing';
 
-export interface OrdersFilter {
-  searchCode: string;
+export interface OrdersQueryRange {
   dateMode: 'all' | 'date' | 'month' | 'year';
   dateValue: string;
   monthValue: string;
   yearValue: number;
   staffUserId: string;
-  paymentMethod: '' | PaymentMethod;
-  orderStatus: '' | OrderStatus;
-  page: number;
-  pageSize: number;
   isAdmin: boolean;
-}
-
-export interface PaginatedOrdersResult {
-  orders: OrderWithDetails[];
-  totalCount: number;
 }
 
 type StoredOrder = Order & {
@@ -47,89 +36,104 @@ type StoredOrder = Order & {
   paid_date_vn?: string;
 };
 
-export async function fetchOrdersPaginated(filter: OrdersFilter): Promise<PaginatedOrdersResult> {
+const ORDERS_CACHE_TTL_MS = 3 * 60 * 1000; // 3 phút — tự hủy cache ngay khi tạo/hủy đơn
+
+/**
+ * Fetch orders for a given date/staff range with in-memory caching.
+ * Search, payment method, status filters and pagination happen instantaneously (0ms, 0 reads) in memory!
+ */
+export async function fetchOrdersByRange(
+  range: OrdersQueryRange,
+  forceRefresh = false
+): Promise<OrderWithDetails[]> {
   const auth = getFirebaseAuth();
-  const db = getFirebaseDb();
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Phiên đăng nhập không hợp lệ.');
 
-  const baseConstraints = [];
-  if (!filter.isAdmin) {
-    baseConstraints.push(where('created_by', '==', uid));
-  } else if (filter.staffUserId) {
-    baseConstraints.push(where('created_by', '==', filter.staffUserId));
-  }
+  const datePart =
+    range.dateMode === 'date'
+      ? range.dateValue
+      : range.dateMode === 'month'
+        ? range.monthValue
+        : range.dateMode === 'year'
+          ? String(range.yearValue)
+          : 'all';
 
-  let startUtc: string | null = null;
-  let endUtc: string | null = null;
+  const cacheKey = `orders:${range.isAdmin ? 'admin' : uid}:${range.dateMode}:${datePart}:${range.staffUserId || 'all'}`;
 
-  if (filter.dateMode === 'date' && filter.dateValue) {
-    startUtc = new Date(vnDateStartIso(filter.dateValue)).toISOString();
-    endUtc = new Date(vnDateStartIso(addDaysToIsoDate(filter.dateValue, 1))).toISOString();
-  } else if (filter.dateMode === 'month' && filter.monthValue) {
-    const [yStr, mStr] = filter.monthValue.split('-');
-    const y = Number(yStr);
-    const m = Number(mStr);
-    if (y && m) {
-      const start = `${y}-${String(m).padStart(2, '0')}-01`;
-      const nextY = m === 12 ? y + 1 : y;
-      const nextM = m === 12 ? 1 : m + 1;
-      const end = `${nextY}-${String(nextM).padStart(2, '0')}-01`;
-      startUtc = new Date(vnDateStartIso(start)).toISOString();
-      endUtc = new Date(vnDateStartIso(end)).toISOString();
-    }
-  } else if (filter.dateMode === 'year' && filter.yearValue) {
-    startUtc = new Date(vnDateStartIso(`${filter.yearValue}-01-01`)).toISOString();
-    endUtc = new Date(vnDateStartIso(`${filter.yearValue + 1}-01-01`)).toISOString();
-  }
+  return cachedFetch(
+    cacheKey,
+    ORDERS_CACHE_TTL_MS,
+    async () => {
+      const db = getFirebaseDb();
+      const baseConstraints = [];
+      if (!range.isAdmin) {
+        baseConstraints.push(where('created_by', '==', uid));
+      } else if (range.staffUserId) {
+        baseConstraints.push(where('created_by', '==', range.staffUserId));
+      }
 
-  if (startUtc && endUtc) {
-    baseConstraints.push(where('created_at', '>=', startUtc));
-    baseConstraints.push(where('created_at', '<', endUtc));
-  }
+      let startUtc: string | null = null;
+      let endUtc: string | null = null;
 
-  const q = query(
-    collection(db, 'orders'),
-    ...baseConstraints,
-    orderBy('created_at', 'desc'),
-    limit(500)
+      if (range.dateMode === 'date' && range.dateValue) {
+        startUtc = new Date(vnDateStartIso(range.dateValue)).toISOString();
+        endUtc = new Date(vnDateStartIso(addDaysToIsoDate(range.dateValue, 1))).toISOString();
+      } else if (range.dateMode === 'month' && range.monthValue) {
+        const [yStr, mStr] = range.monthValue.split('-');
+        const y = Number(yStr);
+        const m = Number(mStr);
+        if (y && m) {
+          const start = `${y}-${String(m).padStart(2, '0')}-01`;
+          const nextY = m === 12 ? y + 1 : y;
+          const nextM = m === 12 ? 1 : m + 1;
+          const end = `${nextY}-${String(nextM).padStart(2, '0')}-01`;
+          startUtc = new Date(vnDateStartIso(start)).toISOString();
+          endUtc = new Date(vnDateStartIso(end)).toISOString();
+        }
+      } else if (range.dateMode === 'year' && range.yearValue) {
+        startUtc = new Date(vnDateStartIso(`${range.yearValue}-01-01`)).toISOString();
+        endUtc = new Date(vnDateStartIso(`${range.yearValue + 1}-01-01`)).toISOString();
+      }
+
+      if (startUtc && endUtc) {
+        baseConstraints.push(where('created_at', '>=', startUtc));
+        baseConstraints.push(where('created_at', '<', endUtc));
+      }
+
+      const maxLimit = range.dateMode === 'all' ? 300 : 500;
+      const q = query(
+        collection(db, 'orders'),
+        ...baseConstraints,
+        orderBy('created_at', 'desc'),
+        limit(maxLimit)
+      );
+      const snap = await getDocs(q);
+
+      const results: OrderWithDetails[] = [];
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as StoredOrder;
+        results.push({
+          ...data,
+          id: docSnap.id,
+          total_amount: Number(data.total_amount),
+          discount_amount: Number(data.discount_amount),
+          final_amount: Number(data.final_amount),
+          order_items: (data.items ?? []).map((oi) => ({
+            ...oi,
+            unit_price: Number(oi.unit_price),
+            subtotal: Number(oi.subtotal),
+            quantity: Number(oi.quantity),
+          })),
+          creator_name: data.creator_name || 'Nhân viên',
+          canceler_name: data.canceler_name ?? null,
+        });
+      });
+
+      return results;
+    },
+    forceRefresh
   );
-  const snap = await getDocs(q);
-
-  const searchLower = filter.searchCode.trim().toLowerCase();
-
-  const allMatched: OrderWithDetails[] = [];
-  snap.forEach((docSnap) => {
-    const data = docSnap.data() as StoredOrder;
-    if (filter.paymentMethod && data.payment_method !== filter.paymentMethod) return;
-    if (filter.orderStatus && data.order_status !== filter.orderStatus) return;
-    if (searchLower && !data.order_code.toLowerCase().includes(searchLower)) return;
-
-    allMatched.push({
-      ...data,
-      id: docSnap.id,
-      total_amount: Number(data.total_amount),
-      discount_amount: Number(data.discount_amount),
-      final_amount: Number(data.final_amount),
-      order_items: (data.items ?? []).map((oi) => ({
-        ...oi,
-        unit_price: Number(oi.unit_price),
-        subtotal: Number(oi.subtotal),
-        quantity: Number(oi.quantity),
-      })),
-      creator_name: data.creator_name || 'Nhân viên',
-      canceler_name: data.canceler_name ?? null,
-    });
-  });
-
-  const totalCount = allMatched.length;
-  const from = (filter.page - 1) * filter.pageSize;
-  const paged = allMatched.slice(from, from + filter.pageSize);
-
-  return {
-    orders: paged,
-    totalCount,
-  };
 }
 
 export async function cancelOrderById(orderId: string, reason?: string): Promise<void> {
@@ -190,4 +194,6 @@ export async function cancelOrderById(orderId: string, reason?: string): Promise
       created_at: nowIso,
     });
   });
+
+  invalidateOrderRelatedCaches();
 }

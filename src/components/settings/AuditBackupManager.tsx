@@ -34,20 +34,23 @@ export function AuditBackupManager() {
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
 
-  const loadLogs = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await fetchAuditLogs(120);
-      setLogs(data);
-    } catch (err) {
-      toast.error('Không thể tải lịch sử thao tác', formatBackendError(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [toast]);
+  const loadLogs = useCallback(
+    async (forceRefresh = false) => {
+      setLoading(true);
+      try {
+        const data = await fetchAuditLogs(120, forceRefresh);
+        setLogs(data);
+      } catch (err) {
+        toast.error('Không thể tải lịch sử thao tác', formatBackendError(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [toast]
+  );
 
   useEffect(() => {
-    void loadLogs();
+    void loadLogs(false);
   }, [loadLogs]);
 
   const handleExportJson = async () => {
@@ -116,7 +119,7 @@ export function AuditBackupManager() {
           </div>
           <button
             type="button"
-            onClick={() => void loadLogs()}
+            onClick={() => void loadLogs(true)}
             className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:border-[#0878F9] hover:text-[#0878F9]"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />

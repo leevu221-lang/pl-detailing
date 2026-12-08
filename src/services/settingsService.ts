@@ -9,6 +9,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromCache,
   getDocs,
   limit,
   orderBy,
@@ -24,7 +25,11 @@ import {
   getFirebaseStorage,
 } from '@/lib/firebase';
 import type { AuditLog, Profile, StoreSettings, UserRole } from '@/types/database';
+import { cachedFetch, invalidateSettingsCaches } from '@/utils/dataCache';
 import { generateIdempotencyKey } from '@/utils/pricing';
+
+const SETTINGS_TTL_MS = 10 * 60 * 1000;
+const AUDIT_TTL_MS = 2 * 60 * 1000;
 
 async function getAdminActorName(): Promise<{ uid: string; name: string }> {
   const auth = getFirebaseAuth();
@@ -61,11 +66,27 @@ async function appendAuditLog(
   }
 }
 
-export async function fetchStoreSettings(): Promise<StoreSettings | null> {
-  const db = getFirebaseDb();
-  const snap = await getDoc(doc(db, 'store_settings', 'main'));
-  if (!snap.exists()) return null;
-  return { id: snap.id, ...snap.data() } as StoreSettings;
+export async function fetchStoreSettings(forceServer = false): Promise<StoreSettings | null> {
+  return cachedFetch(
+    'settings:store',
+    SETTINGS_TTL_MS,
+    async () => {
+      const db = getFirebaseDb();
+      const ref = doc(db, 'store_settings', 'main');
+      if (!forceServer) {
+        try {
+          const cached = await getDocFromCache(ref);
+          if (cached.exists()) return { id: cached.id, ...cached.data() } as StoreSettings;
+        } catch {
+          // Cache miss — fetch from server
+        }
+      }
+      const snap = await getDoc(ref);
+      if (!snap.exists()) return null;
+      return { id: snap.id, ...snap.data() } as StoreSettings;
+    },
+    forceServer
+  );
 }
 
 export async function saveStoreSettings(
@@ -97,6 +118,7 @@ export async function saveStoreSettings(
   };
 
   await setDoc(doc(db, 'store_settings', 'main'), payload);
+  invalidateSettingsCaches();
   await appendAuditLog(
     'update_store_settings',
     'store_settings',
@@ -161,14 +183,21 @@ export async function uploadStoreLogo(file: File): Promise<string> {
 // ============================================================================
 // STAFF MANAGEMENT
 // ============================================================================
-export async function fetchStaffList(): Promise<Profile[]> {
-  const db = getFirebaseDb();
-  const snap = await getDocs(query(collection(db, 'profiles'), orderBy('created_at', 'asc')));
-  const list = snap.docs.map((d) => d.data() as Profile);
-  return list.sort((a, b) => {
-    if (a.role !== b.role) return a.role === 'admin' ? -1 : 1;
-    return a.created_at.localeCompare(b.created_at);
-  });
+export async function fetchStaffList(forceRefresh = false): Promise<Profile[]> {
+  return cachedFetch(
+    'staff:list',
+    SETTINGS_TTL_MS,
+    async () => {
+      const db = getFirebaseDb();
+      const snap = await getDocs(query(collection(db, 'profiles'), orderBy('created_at', 'asc')));
+      const list = snap.docs.map((d) => d.data() as Profile);
+      return list.sort((a, b) => {
+        if (a.role !== b.role) return a.role === 'admin' ? -1 : 1;
+        return a.created_at.localeCompare(b.created_at);
+      });
+    },
+    forceRefresh
+  );
 }
 
 /**
@@ -245,6 +274,7 @@ export async function createStaffAccount(input: {
     created_at: now,
   });
   await batch.commit();
+  invalidateSettingsCaches();
 
   return newProfile;
 }
@@ -330,6 +360,7 @@ export async function updateStaffAccount(input: {
   });
 
   await batch.commit();
+  invalidateSettingsCaches();
   return updated;
 }
 
@@ -350,15 +381,22 @@ export async function sendStaffPasswordResetEmail(email: string, fullName: strin
 // ============================================================================
 // AUDIT LOGS & DATA EXPORT BACKUP
 // ============================================================================
-export async function fetchAuditLogs(maxRows = 120): Promise<AuditLog[]> {
-  const db = getFirebaseDb();
-  const snap = await getDocs(
-    query(collection(db, 'audit_logs'), orderBy('created_at', 'desc'), limit(maxRows))
+export async function fetchAuditLogs(maxRows = 120, forceRefresh = false): Promise<AuditLog[]> {
+  return cachedFetch(
+    `audit:logs:${maxRows}`,
+    AUDIT_TTL_MS,
+    async () => {
+      const db = getFirebaseDb();
+      const snap = await getDocs(
+        query(collection(db, 'audit_logs'), orderBy('created_at', 'desc'), limit(maxRows))
+      );
+      return snap.docs.map((d) => ({
+        ...(d.data() as AuditLog),
+        id: d.id,
+      }));
+    },
+    forceRefresh
   );
-  return snap.docs.map((d) => ({
-    ...(d.data() as AuditLog),
-    id: d.id,
-  }));
 }
 
 export async function exportBusinessSnapshot(): Promise<Record<string, unknown>> {

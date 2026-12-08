@@ -3,16 +3,35 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  getDocsFromCache,
   orderBy,
   query,
   setDoc,
   updateDoc,
   where,
   writeBatch,
+  type Query,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import { getFirebaseAuth, getFirebaseDb } from '@/lib/firebase';
+import { seedInitialCatalogIfEmpty } from '@/services/seedService';
 import type { Category, Combo, ComboItem, Service } from '@/types/database';
+import { cachedFetch, invalidateCatalogCaches } from '@/utils/dataCache';
 import { generateIdempotencyKey } from '@/utils/pricing';
+
+const CATALOG_TTL_MS = 10 * 60 * 1000; // 10 phút — bảng giá ít thay đổi, tự xóa cache ngay khi Admin sửa
+
+async function getDocsCacheFirst(q: Query, forceServer: boolean): Promise<QuerySnapshot> {
+  if (!forceServer) {
+    try {
+      const cached = await getDocsFromCache(q);
+      if (!cached.empty) return cached;
+    } catch {
+      // Cache miss — fallback to server
+    }
+  }
+  return getDocs(q);
+}
 
 async function writeAuditLog(
   action: string,
@@ -70,99 +89,120 @@ function hydrateCombos(rawCombos: Combo[], allServices: Service[]): Combo[] {
   }));
 }
 
-export async function fetchActiveCatalog(): Promise<CatalogBundle> {
-  const db = getFirebaseDb();
-
-  const [catSnap, srvSnap, comboSnap] = await Promise.all([
-    getDocs(
-      query(
+export async function fetchActiveCatalog(forceServer = false): Promise<CatalogBundle> {
+  return cachedFetch(
+    'catalog:active',
+    CATALOG_TTL_MS,
+    async () => {
+      const db = getFirebaseDb();
+      const catQ = query(
         collection(db, 'categories'),
         where('is_active', '==', true),
         orderBy('sort_order', 'asc'),
         orderBy('name', 'asc')
-      )
-    ),
-    getDocs(
-      query(
+      );
+      const srvQ = query(
         collection(db, 'services'),
         where('is_active', '==', true),
         orderBy('created_at', 'asc')
-      )
-    ),
-    getDocs(
-      query(
+      );
+      const comboQ = query(
         collection(db, 'combos'),
         where('is_active', '==', true),
         orderBy('price', 'asc')
-      )
-    ),
-  ]);
+      );
 
-  const categories = catSnap.docs.map((d) => ({
-    id: d.id,
-    ...d.data(),
-  })) as Category[];
+      let [catSnap, srvSnap, comboSnap] = await Promise.all([
+        getDocsCacheFirst(catQ, forceServer),
+        getDocsCacheFirst(srvQ, forceServer),
+        getDocsCacheFirst(comboQ, forceServer),
+      ]);
 
-  const services = srvSnap.docs.map((d) => {
-    const data = d.data();
-    return {
-      id: d.id,
-      ...data,
-      price: Number(data.price),
-      min_price: data.min_price != null ? Number(data.min_price) : null,
-      max_price: data.max_price != null ? Number(data.max_price) : null,
-    } as Service;
-  });
+      // Safety net: if brand-new database has 0 categories on server, seed once
+      if (catSnap.empty) {
+        await seedInitialCatalogIfEmpty();
+        [catSnap, srvSnap, comboSnap] = await Promise.all([
+          getDocs(catQ),
+          getDocs(srvQ),
+          getDocs(comboQ),
+        ]);
+      }
 
-  const rawCombos = comboSnap.docs.map((d) => ({
-    id: d.id,
-    ...d.data(),
-  })) as Combo[];
+      const categories = catSnap.docs.map((d) => ({
+        id: d.id,
+        ...d.data(),
+      })) as Category[];
 
-  return {
-    categories,
-    services,
-    combos: hydrateCombos(rawCombos, services),
-  };
+      const services = srvSnap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ...data,
+          price: Number(data.price),
+          min_price: data.min_price != null ? Number(data.min_price) : null,
+          max_price: data.max_price != null ? Number(data.max_price) : null,
+        } as Service;
+      });
+
+      const rawCombos = comboSnap.docs.map((d) => ({
+        id: d.id,
+        ...d.data(),
+      })) as Combo[];
+
+      return {
+        categories,
+        services,
+        combos: hydrateCombos(rawCombos, services),
+      };
+    },
+    forceServer
+  );
 }
 
-export async function fetchAllCatalogForAdmin(): Promise<CatalogBundle> {
-  const db = getFirebaseDb();
+export async function fetchAllCatalogForAdmin(forceServer = false): Promise<CatalogBundle> {
+  return cachedFetch(
+    'catalog:admin',
+    CATALOG_TTL_MS,
+    async () => {
+      const db = getFirebaseDb();
 
-  const [catSnap, srvSnap, comboSnap] = await Promise.all([
-    getDocs(query(collection(db, 'categories'), orderBy('sort_order', 'asc'))),
-    getDocs(query(collection(db, 'services'), orderBy('created_at', 'asc'))),
-    getDocs(query(collection(db, 'combos'), orderBy('price', 'asc'))),
-  ]);
+      const [catSnap, srvSnap, comboSnap] = await Promise.all([
+        getDocs(query(collection(db, 'categories'), orderBy('sort_order', 'asc'))),
+        getDocs(query(collection(db, 'services'), orderBy('created_at', 'asc'))),
+        getDocs(query(collection(db, 'combos'), orderBy('price', 'asc'))),
+      ]);
 
-  const categories = catSnap.docs
-    .map((d) => ({ id: d.id, ...d.data() }) as Category)
-    .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
+      const categories = catSnap.docs
+        .map((d) => ({ id: d.id, ...d.data() }) as Category)
+        .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
 
-  const catMap = new Map(categories.map((c) => [c.id, c]));
+      const catMap = new Map(categories.map((c) => [c.id, c]));
 
-  const services = srvSnap.docs.map((d) => {
-    const data = d.data();
-    return {
-      id: d.id,
-      ...data,
-      price: Number(data.price),
-      min_price: data.min_price != null ? Number(data.min_price) : null,
-      max_price: data.max_price != null ? Number(data.max_price) : null,
-      category: catMap.get(data.category_id as string),
-    } as Service;
-  });
+      const services = srvSnap.docs.map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          ...data,
+          price: Number(data.price),
+          min_price: data.min_price != null ? Number(data.min_price) : null,
+          max_price: data.max_price != null ? Number(data.max_price) : null,
+          category: catMap.get(data.category_id as string),
+        } as Service;
+      });
 
-  const rawCombos = comboSnap.docs.map((d) => ({
-    id: d.id,
-    ...d.data(),
-  })) as Combo[];
+      const rawCombos = comboSnap.docs.map((d) => ({
+        id: d.id,
+        ...d.data(),
+      })) as Combo[];
 
-  return {
-    categories,
-    services,
-    combos: hydrateCombos(rawCombos, services),
-  };
+      return {
+        categories,
+        services,
+        combos: hydrateCombos(rawCombos, services),
+      };
+    },
+    forceServer
+  );
 }
 
 // ============================================================================
@@ -187,6 +227,7 @@ export async function createCategory(input: {
     updated_at: now,
   };
   await setDoc(ref, payload);
+  invalidateCatalogCaches();
   await writeAuditLog('create_category', 'categories', ref.id, `Thêm danh mục "${payload.name}"`);
   return { id: ref.id, ...payload };
 }
@@ -205,6 +246,7 @@ export async function updateCategory(
   if (input.is_active !== undefined) payload.is_active = input.is_active;
 
   await updateDoc(doc(db, 'categories', id), payload);
+  invalidateCatalogCaches();
   await writeAuditLog(
     'update_category',
     'categories',
@@ -222,6 +264,7 @@ export async function deleteCategory(id: string, name: string): Promise<void> {
     );
   }
   await deleteDoc(doc(db, 'categories', id));
+  invalidateCatalogCaches();
   await writeAuditLog('delete_category', 'categories', id, `Xóa danh mục "${name}"`);
 }
 
@@ -256,6 +299,7 @@ export async function createService(input: ServiceInput): Promise<Service> {
     updated_at: now,
   };
   await setDoc(ref, payload);
+  invalidateCatalogCaches();
   await writeAuditLog('create_service', 'services', ref.id, `Thêm dịch vụ "${payload.name}"`);
   return { id: ref.id, ...payload };
 }
@@ -285,6 +329,7 @@ export async function updateService(id: string, input: Partial<ServiceInput>): P
   }
 
   await updateDoc(doc(db, 'services', id), payload);
+  invalidateCatalogCaches();
   await writeAuditLog(
     'update_service',
     'services',
@@ -296,6 +341,7 @@ export async function updateService(id: string, input: Partial<ServiceInput>): P
 export async function deleteService(id: string, name: string): Promise<void> {
   const db = getFirebaseDb();
   await deleteDoc(doc(db, 'services', id));
+  invalidateCatalogCaches();
   await writeAuditLog('delete_service', 'services', id, `Xóa dịch vụ "${name}"`);
 }
 
@@ -342,6 +388,7 @@ export async function createCombo(input: ComboInput): Promise<Combo> {
     });
   }
   await batch.commit();
+  invalidateCatalogCaches();
 
   await writeAuditLog('create_combo', 'combos', ref.id, `Thêm combo "${payload.name}" (${input.price}đ)`);
   return { id: ref.id, ...payload };
@@ -384,6 +431,7 @@ export async function updateCombo(id: string, input: Partial<ComboInput>): Promi
 
   batch.update(doc(db, 'combos', id), payload);
   await batch.commit();
+  invalidateCatalogCaches();
 
   await writeAuditLog(
     'update_combo',
@@ -402,6 +450,7 @@ export async function deleteCombo(id: string, name: string): Promise<void> {
   existingSnap.forEach((d) => batch.delete(d.ref));
   batch.delete(doc(db, 'combos', id));
   await batch.commit();
+  invalidateCatalogCaches();
 
   await writeAuditLog('delete_combo', 'combos', id, `Xóa combo "${name}"`);
 }

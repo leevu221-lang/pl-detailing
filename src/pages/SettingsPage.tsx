@@ -103,18 +103,21 @@ export function SettingsPage() {
   const [operatorNameInput, setOperatorNameInput] = useState('');
   const [savingName, setSavingName] = useState(false);
 
-  const loadAdminCatalog = useCallback(async () => {
-    if (!isAdmin) return;
-    setLoadingCatalog(true);
-    try {
-      const data = await fetchAllCatalogForAdmin();
-      setAdminCatalog(data);
-    } catch (err) {
-      toast.error('Không thể tải dữ liệu cấu hình', formatBackendError(err));
-    } finally {
-      setLoadingCatalog(false);
-    }
-  }, [isAdmin, toast]);
+  const loadAdminCatalog = useCallback(
+    async (forceServer = false) => {
+      if (!isAdmin) return;
+      setLoadingCatalog(true);
+      try {
+        const data = await fetchAllCatalogForAdmin(forceServer);
+        setAdminCatalog(data);
+      } catch (err) {
+        toast.error('Không thể tải dữ liệu cấu hình', formatBackendError(err));
+      } finally {
+        setLoadingCatalog(false);
+      }
+    },
+    [isAdmin, toast]
+  );
 
   useEffect(() => {
     if (
@@ -122,12 +125,12 @@ export function SettingsPage() {
       (activeSection === 'categories' || activeSection === 'services' || activeSection === 'combos') &&
       !adminCatalog
     ) {
-      void loadAdminCatalog();
+      void loadAdminCatalog(false);
     }
   }, [isAdmin, activeSection, adminCatalog, loadAdminCatalog]);
 
   const handleCatalogMutated = useCallback(async () => {
-    await Promise.all([loadAdminCatalog(), refreshCatalog()]);
+    await Promise.all([loadAdminCatalog(true), refreshCatalog(true)]);
   }, [loadAdminCatalog, refreshCatalog]);
 
   const handleLogout = async () => {

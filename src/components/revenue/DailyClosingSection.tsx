@@ -44,10 +44,10 @@ export function DailyClosingSection() {
   const [reopening, setReopening] = useState(false);
 
   const loadPreview = useCallback(
-    async (dateStr: string) => {
+    async (dateStr: string, forceRefresh = false) => {
       setLoadingPreview(true);
       try {
-        const data = await previewDailyClosing(dateStr);
+        const data = await previewDailyClosing(dateStr, forceRefresh);
         setPreview(data);
         setNote(data.existing_closing?.note ?? '');
       } catch (err) {
@@ -59,36 +59,37 @@ export function DailyClosingSection() {
     [toast]
   );
 
-  const loadHistory = useCallback(async () => {
-    setLoadingHistory(true);
-    try {
-      const rows = await fetchDailyClosingsHistory(60);
-      setHistory(rows);
-    } catch (err) {
-      toast.error('Không thể tải lịch sử chốt doanh thu', formatBackendError(err));
-    } finally {
-      setLoadingHistory(false);
-    }
-  }, [toast]);
+  const loadHistory = useCallback(
+    async (forceRefresh = false) => {
+      setLoadingHistory(true);
+      try {
+        const rows = await fetchDailyClosingsHistory(60, forceRefresh);
+        setHistory(rows);
+      } catch (err) {
+        toast.error('Không thể tải lịch sử chốt doanh thu', formatBackendError(err));
+      } finally {
+        setLoadingHistory(false);
+      }
+    },
+    [toast]
+  );
 
-  // Run catch-up auto-close when opening this tab so any finished past days (< today 00:00) are sealed immediately
   useEffect(() => {
     let active = true;
     autoClosePastDaysIfNeeded()
       .catch(() => [])
       .finally(() => {
         if (active) {
-          void Promise.all([loadPreview(selectedDate), loadHistory()]);
+          void loadHistory(false);
         }
       });
     return () => {
       active = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [loadHistory]);
 
   useEffect(() => {
-    void loadPreview(selectedDate);
+    void loadPreview(selectedDate, false);
   }, [selectedDate, loadPreview]);
 
   const isToday = selectedDate === todayIso;
@@ -103,7 +104,7 @@ export function DailyClosingSection() {
         'Chốt doanh thu thành công',
         `Đã khóa sổ doanh thu ngày ${formatVnDate(selectedDate)}.`
       );
-      await Promise.all([loadPreview(selectedDate), loadHistory()]);
+      await Promise.all([loadPreview(selectedDate, true), loadHistory(true)]);
     } catch (err) {
       toast.error('Không thể chốt doanh thu', formatBackendError(err));
     } finally {
@@ -128,7 +129,7 @@ export function DailyClosingSection() {
       );
       setReopenTargetDate(null);
       setReopenReason('');
-      await Promise.all([loadPreview(selectedDate), loadHistory()]);
+      await Promise.all([loadPreview(selectedDate, true), loadHistory(true)]);
     } catch (err) {
       toast.error('Không thể mở lại ca', formatBackendError(err));
     } finally {
@@ -190,7 +191,7 @@ export function DailyClosingSection() {
             />
             <button
               type="button"
-              onClick={() => void Promise.all([loadPreview(selectedDate), loadHistory()])}
+              onClick={() => void Promise.all([loadPreview(selectedDate, true), loadHistory(true)])}
               className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:border-[#0878F9] hover:text-[#0878F9]"
               aria-label="Làm mới số liệu chốt sổ"
             >

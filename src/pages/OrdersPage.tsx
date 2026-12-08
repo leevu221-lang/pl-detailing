@@ -22,8 +22,8 @@ import { useToast } from '@/hooks/useToast';
 import { formatBackendError } from '@/lib/firebase';
 import {
   cancelOrderById,
-  fetchOrdersPaginated,
-  type OrdersFilter,
+  fetchOrdersByRange,
+  type OrdersQueryRange,
 } from '@/services/ordersService';
 import { fetchStaffList } from '@/services/settingsService';
 import type { OrderStatus, OrderWithDetails, PaymentMethod, Profile } from '@/types/database';
@@ -40,7 +40,7 @@ export function OrdersPage() {
   const vnNow = useMemo(() => getVnNowParts(), []);
 
   const [searchInput, setSearchInput] = useState('');
-  const [dateMode, setDateMode] = useState<OrdersFilter['dateMode']>('date');
+  const [dateMode, setDateMode] = useState<OrdersQueryRange['dateMode']>('date');
   const [dateValue, setDateValue] = useState(vnNow.isoDate);
   const [monthValue, setMonthValue] = useState(vnNow.isoMonth);
   const [yearValue, setYearValue] = useState(vnNow.year);
@@ -51,8 +51,7 @@ export function OrdersPage() {
   const [showFiltersMobile, setShowFiltersMobile] = useState(false);
 
   const [staffList, setStaffList] = useState<Profile[]>([]);
-  const [orders, setOrders] = useState<OrderWithDetails[]>([]);
-  const [totalCount, setTotalCount] = useState(0);
+  const [rawOrders, setRawOrders] = useState<OrderWithDetails[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -68,58 +67,60 @@ export function OrdersPage() {
       .catch(() => undefined);
   }, [isAdmin]);
 
-  const loadOrders = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetchOrdersPaginated({
-        searchCode: searchInput,
-        dateMode,
-        dateValue,
-        monthValue,
-        yearValue,
-        staffUserId,
-        paymentMethod,
-        orderStatus,
-        page,
-        pageSize: PAGE_SIZE,
-        isAdmin,
-      });
-      setOrders(res.orders);
-      setTotalCount(res.totalCount);
-    } catch (err) {
-      const msg = formatBackendError(err, 'Không thể tải danh sách đơn hàng.');
-      setError(msg);
-      toast.error('Lỗi tải đơn hàng', msg);
-    } finally {
-      setLoading(false);
-    }
-  }, [
-    searchInput,
-    dateMode,
-    dateValue,
-    monthValue,
-    yearValue,
-    staffUserId,
-    paymentMethod,
-    orderStatus,
-    page,
-    isAdmin,
-    toast,
-  ]);
+  const loadOrders = useCallback(
+    async (forceRefresh = false) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const list = await fetchOrdersByRange(
+          {
+            dateMode,
+            dateValue,
+            monthValue,
+            yearValue,
+            staffUserId,
+            isAdmin,
+          },
+          forceRefresh
+        );
+        setRawOrders(list);
+      } catch (err) {
+        const msg = formatBackendError(err, 'Không thể tải danh sách đơn hàng.');
+        setError(msg);
+        toast.error('Lỗi tải đơn hàng', msg);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [dateMode, dateValue, monthValue, yearValue, staffUserId, isAdmin, toast]
+  );
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadOrders();
-    }, 180);
-    return () => window.clearTimeout(timer);
+    void loadOrders(false);
   }, [loadOrders]);
+
+  // Instant 0ms, 0-read client filtering & pagination over cached range data
+  const filteredOrders = useMemo(() => {
+    const q = searchInput.trim().toLowerCase();
+    return rawOrders.filter((o) => {
+      if (paymentMethod && o.payment_method !== paymentMethod) return false;
+      if (orderStatus && o.order_status !== orderStatus) return false;
+      if (q && !o.order_code.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [rawOrders, searchInput, paymentMethod, orderStatus]);
+
+  const totalCount = filteredOrders.length;
+  const orders = useMemo(() => {
+    const from = (page - 1) * PAGE_SIZE;
+    return filteredOrders.slice(from, from + PAGE_SIZE);
+  }, [filteredOrders, page]);
 
   const handleCancelOrder = async (orderId: string) => {
     try {
       await cancelOrderById(orderId);
       toast.success('Đã hủy đơn hàng', 'Doanh thu và lịch sử thao tác đã được cập nhật tự động.');
-      await loadOrders();
+      await loadOrders(true);
     } catch (err) {
       toast.error('Không thể hủy đơn hàng', formatBackendError(err));
       throw err;
@@ -168,7 +169,7 @@ export function OrdersPage() {
             </button>
             <button
               type="button"
-              onClick={() => void loadOrders()}
+              onClick={() => void loadOrders(true)}
               className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-blue-100"
               aria-label="Làm mới"
             >
@@ -198,7 +199,7 @@ export function OrdersPage() {
 
             <button
               type="button"
-              onClick={() => void loadOrders()}
+              onClick={() => void loadOrders(true)}
               className="hidden lg:inline-flex h-11 items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 text-sm font-semibold text-[#17243A] hover:border-[#0878F9] hover:text-[#0878F9]"
             >
               <RefreshCw className={cn('h-4 w-4', loading && 'animate-spin')} />
@@ -216,7 +217,7 @@ export function OrdersPage() {
             <select
               value={dateMode}
               onChange={(e) => {
-                setDateMode(e.target.value as OrdersFilter['dateMode']);
+                setDateMode(e.target.value as OrdersQueryRange['dateMode']);
                 setPage(1);
               }}
               className="rounded-xl border border-slate-200 bg-[#F4F7FC] px-3 py-2 font-semibold text-[#17243A] outline-none focus:border-[#0878F9] focus:bg-white"

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AlertCircle, Loader2, RotateCcw } from 'lucide-react';
 import { AppLayout } from '@/components/layout/AppLayout';
@@ -8,11 +8,27 @@ import { AuthProvider, useAuth } from '@/hooks/useAuth';
 import { CatalogProvider } from '@/hooks/useCatalog';
 import { ToastProvider } from '@/hooks/useToast';
 import { isFirebaseConfigured } from '@/lib/firebase';
-import { OrdersPage } from '@/pages/OrdersPage';
 import { PosPage } from '@/pages/PosPage';
-import { RevenuePage } from '@/pages/RevenuePage';
-import { SettingsPage } from '@/pages/SettingsPage';
 import { SetupRequiredPage } from '@/pages/SetupRequiredPage';
+
+// Lazy-load secondary pages (keeps initial POS bundle ultra-fast by deferring Recharts + Settings)
+const RevenuePage = lazy(() =>
+  import('@/pages/RevenuePage').then((m) => ({ default: m.RevenuePage }))
+);
+const OrdersPage = lazy(() =>
+  import('@/pages/OrdersPage').then((m) => ({ default: m.OrdersPage }))
+);
+const SettingsPage = lazy(() =>
+  import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="flex min-h-[50dvh] items-center justify-center p-8 text-slate-400">
+      <Loader2 className="h-6 w-6 animate-spin text-[#0878F9]" />
+    </div>
+  );
+}
 
 /**
  * Lock pinch-zoom and double-tap zoom inside the app viewport on iOS Safari & Android Chrome
@@ -101,13 +117,15 @@ function MainAppRoutes() {
   return (
     <CatalogProvider>
       <AppLayout>
-        <Routes>
-          <Route path="/pos" element={<PosPage />} />
-          <Route path="/revenue" element={<RevenuePage />} />
-          <Route path="/orders" element={<OrdersPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
-          <Route path="*" element={<Navigate to="/pos" replace />} />
-        </Routes>
+        <Suspense fallback={<RouteLoadingFallback />}>
+          <Routes>
+            <Route path="/pos" element={<PosPage />} />
+            <Route path="/revenue" element={<RevenuePage />} />
+            <Route path="/orders" element={<OrdersPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="*" element={<Navigate to="/pos" replace />} />
+          </Routes>
+        </Suspense>
       </AppLayout>
     </CatalogProvider>
   );
