@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -18,7 +18,7 @@ interface OrderDetailModalProps {
   isAdmin: boolean;
   onClose: () => void;
   onPrint: (order: OrderWithDetails) => void;
-  onCancelOrder: (orderId: string, reason: string) => Promise<void>;
+  onCancelOrder: (orderId: string) => Promise<void>;
 }
 
 export function OrderDetailModal({
@@ -28,22 +28,24 @@ export function OrderDetailModal({
   onPrint,
   onCancelOrder,
 }: OrderDetailModalProps) {
-  const [showCancelForm, setShowCancelForm] = useState(false);
-  const [cancelReason, setCancelReason] = useState('');
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [canceling, setCanceling] = useState(false);
 
   if (!order) return null;
 
   const isCanceled = order.order_status === 'canceled';
 
-  const handleConfirmCancel = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (cancelReason.trim().length < 3) return;
+  const handleClose = () => {
+    if (canceling) return;
+    setShowCancelConfirm(false);
+    onClose();
+  };
+
+  const handleConfirmCancel = async () => {
     setCanceling(true);
     try {
-      await onCancelOrder(order.id, cancelReason.trim());
-      setShowCancelForm(false);
-      setCancelReason('');
+      await onCancelOrder(order.id);
+      setShowCancelConfirm(false);
       onClose();
     } finally {
       setCanceling(false);
@@ -53,17 +55,17 @@ export function OrderDetailModal({
   return (
     <Modal
       open={Boolean(order)}
-      onClose={canceling ? () => undefined : onClose}
+      onClose={handleClose}
       title={`Đơn hàng ${order.order_code}`}
       subtitle={formatVnDateTime(order.paid_at || order.created_at)}
       maxWidthClass="max-w-xl"
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div>
-            {isAdmin && !isCanceled && !showCancelForm && (
+            {isAdmin && !isCanceled && !showCancelConfirm && (
               <button
                 type="button"
-                onClick={() => setShowCancelForm(true)}
+                onClick={() => setShowCancelConfirm(true)}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm font-bold text-rose-600 hover:bg-rose-100"
               >
                 <Ban className="h-4 w-4" />
@@ -82,7 +84,7 @@ export function OrderDetailModal({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700"
             >
               Đóng
@@ -132,16 +134,13 @@ export function OrderDetailModal({
           </div>
         </div>
 
-        {/* Cancel Audit Info (Part 6) */}
+        {/* Cancel Audit Info */}
         {isCanceled && (
           <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 space-y-1">
             <div className="flex items-center gap-2 font-extrabold">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               Đơn hàng này đã bị hủy và không còn tính vào doanh thu
             </div>
-            <p className="text-xs">
-              <strong>Lý do hủy:</strong> {order.cancel_reason || '—'}
-            </p>
             <p className="text-xs">
               <strong>Người thực hiện hủy:</strong> {order.canceler_name || 'Quản trị viên'} •{' '}
               {formatVnDateTime(order.canceled_at)}
@@ -201,48 +200,35 @@ export function OrderDetailModal({
           )}
         </div>
 
-        {/* Admin Cancel Confirmation Form */}
-        {showCancelForm && isAdmin && !isCanceled && (
-          <form
-            onSubmit={handleConfirmCancel}
-            className="space-y-3 rounded-2xl border border-rose-200 bg-rose-50/70 p-4"
-          >
+        {/* One-click Confirm Cancel Box (no reason input required) */}
+        {showCancelConfirm && isAdmin && !isCanceled && (
+          <div className="space-y-3 rounded-2xl border border-rose-200 bg-rose-50/80 p-4">
             <p className="text-sm font-extrabold text-rose-700">
-              Xác nhận hủy đơn {order.order_code}
+              Xác nhận hủy đơn {order.order_code}?
             </p>
             <p className="text-xs text-rose-700/90">
-              Đơn hàng sẽ không bị xóa vật lý mà chuyển sang trạng thái Đã hủy, loại khỏi báo cáo doanh thu và ghi lịch sử kiểm toán.
+              Đơn sẽ chuyển sang trạng thái Đã hủy và tự động trừ khỏi báo cáo doanh thu.
             </p>
-            <textarea
-              rows={2}
-              value={cancelReason}
-              onChange={(e) => setCancelReason(e.target.value)}
-              placeholder="Nhập bắt buộc lý do hủy đơn (tối thiểu 3 ký tự)..."
-              className="w-full rounded-xl border border-rose-200 bg-white px-3 py-2 text-[#17243A] outline-none focus:border-rose-500"
-              required
-            />
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 disabled={canceling}
-                onClick={() => {
-                  setShowCancelForm(false);
-                  setCancelReason('');
-                }}
+                onClick={() => setShowCancelConfirm(false)}
                 className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700"
               >
                 Bỏ qua
               </button>
               <button
-                type="submit"
-                disabled={canceling || cancelReason.trim().length < 3}
+                type="button"
+                disabled={canceling}
+                onClick={() => void handleConfirmCancel()}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
               >
                 {canceling && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Xác nhận hủy đơn
               </button>
             </div>
-          </form>
+          </div>
         )}
       </div>
     </Modal>

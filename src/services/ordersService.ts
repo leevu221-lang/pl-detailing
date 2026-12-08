@@ -132,16 +132,13 @@ export async function fetchOrdersPaginated(filter: OrdersFilter): Promise<Pagina
   };
 }
 
-export async function cancelOrderById(orderId: string, reason: string): Promise<void> {
+export async function cancelOrderById(orderId: string, reason?: string): Promise<void> {
   const auth = getFirebaseAuth();
   const db = getFirebaseDb();
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Phiên đăng nhập không hợp lệ.');
 
-  const cleanReason = reason.trim();
-  if (cleanReason.length < 3) {
-    throw new Error('Vui lòng nhập lý do hủy đơn (tối thiểu 3 ký tự).');
-  }
+  const cleanReason = reason?.trim() || 'Hủy đơn theo xác nhận';
 
   await runTransaction(db, async (tx) => {
     const profileSnap = await tx.get(doc(db, 'profiles', uid));

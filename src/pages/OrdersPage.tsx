@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Ban,
   Banknote,
   ChevronLeft,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { TableRowsSkeleton } from '@/components/ui/Skeleton';
 import { OrderDetailModal } from '@/components/orders/OrderDetailModal';
 import { InvoicePrintModal } from '@/components/invoice/InvoicePrintModal';
@@ -56,6 +58,8 @@ export function OrdersPage() {
 
   const [selectedOrder, setSelectedOrder] = useState<OrderWithDetails | null>(null);
   const [printingOrder, setPrintingOrder] = useState<OrderWithDetails | null>(null);
+  const [quickCancelOrder, setQuickCancelOrder] = useState<OrderWithDetails | null>(null);
+  const [quickCanceling, setQuickCanceling] = useState(false);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -111,14 +115,25 @@ export function OrdersPage() {
     return () => window.clearTimeout(timer);
   }, [loadOrders]);
 
-  const handleCancelOrder = async (orderId: string, reason: string) => {
+  const handleCancelOrder = async (orderId: string) => {
     try {
-      await cancelOrderById(orderId, reason);
+      await cancelOrderById(orderId);
       toast.success('Đã hủy đơn hàng', 'Doanh thu và lịch sử thao tác đã được cập nhật tự động.');
       await loadOrders();
     } catch (err) {
       toast.error('Không thể hủy đơn hàng', formatBackendError(err));
       throw err;
+    }
+  };
+
+  const handleQuickConfirmCancel = async () => {
+    if (!quickCancelOrder) return;
+    setQuickCanceling(true);
+    try {
+      await handleCancelOrder(quickCancelOrder.id);
+      setQuickCancelOrder(null);
+    } finally {
+      setQuickCanceling(false);
     }
   };
 
@@ -406,6 +421,16 @@ export function OrdersPage() {
                                 <Printer className="h-3.5 w-3.5" />
                                 In
                               </button>
+                              {isAdmin && !isCanceled && (
+                                <button
+                                  type="button"
+                                  onClick={() => setQuickCancelOrder(order)}
+                                  className="inline-flex items-center gap-1 rounded-xl bg-rose-50 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-100"
+                                >
+                                  <Ban className="h-3.5 w-3.5" />
+                                  Hủy
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -469,17 +494,32 @@ export function OrdersPage() {
                         <span>• {itemQty} DV</span>
                         <span>• {formatPaymentMethod(order.payment_method)}</span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setPrintingOrder(order);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 font-bold text-[#0878F9]"
-                      >
-                        <Printer className="h-3.5 w-3.5" />
-                        In
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        {isAdmin && !isCanceled && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setQuickCancelOrder(order);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-rose-50 px-2.5 py-1 font-bold text-rose-600"
+                          >
+                            <Ban className="h-3.5 w-3.5" />
+                            Hủy
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPrintingOrder(order);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 font-bold text-[#0878F9]"
+                        >
+                          <Printer className="h-3.5 w-3.5" />
+                          In
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -533,6 +573,19 @@ export function OrdersPage() {
         onClose={() => setPrintingOrder(null)}
         order={printingOrder}
         storeSettings={storeSettings}
+      />
+
+      {/* Quick 1-Click Confirm Cancel Dialog */}
+      <ConfirmDialog
+        open={Boolean(quickCancelOrder)}
+        onClose={() => setQuickCancelOrder(null)}
+        onConfirm={handleQuickConfirmCancel}
+        title={`Xác nhận hủy đơn ${quickCancelOrder?.order_code || ''}`}
+        description={`Bạn có chắc muốn hủy đơn ${quickCancelOrder?.order_code || ''} (${formatVND(quickCancelOrder?.final_amount)})? Đơn sẽ không còn tính vào doanh thu.`}
+        confirmLabel="Xác nhận hủy đơn"
+        cancelLabel="Quay lại"
+        variant="danger"
+        loading={quickCanceling}
       />
     </div>
   );
