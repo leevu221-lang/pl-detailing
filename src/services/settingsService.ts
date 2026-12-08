@@ -70,7 +70,17 @@ export async function fetchStoreSettings(): Promise<StoreSettings | null> {
 
 export async function saveStoreSettings(
   _id: string | null,
-  input: Pick<StoreSettings, 'store_name' | 'address' | 'phone' | 'logo_url' | 'invoice_footer'>
+  input: Pick<
+    StoreSettings,
+    | 'store_name'
+    | 'address'
+    | 'phone'
+    | 'logo_url'
+    | 'invoice_footer'
+    | 'bank_code'
+    | 'bank_account_number'
+    | 'bank_account_name'
+  >
 ): Promise<StoreSettings> {
   const db = getFirebaseDb();
   const now = new Date().toISOString();
@@ -80,6 +90,9 @@ export async function saveStoreSettings(
     phone: input.phone.trim(),
     logo_url: input.logo_url || null,
     invoice_footer: input.invoice_footer.trim() || 'Cảm ơn quý khách!',
+    bank_code: (input.bank_code ?? '').trim().toUpperCase(),
+    bank_account_number: (input.bank_account_number ?? '').trim().replace(/\s+/g, ''),
+    bank_account_name: (input.bank_account_name ?? '').trim().toUpperCase(),
     updated_at: now,
   };
 
@@ -88,7 +101,11 @@ export async function saveStoreSettings(
     'update_store_settings',
     'store_settings',
     'main',
-    `Cập nhật thông tin cửa hàng "${payload.store_name}"`
+    `Cập nhật thông tin cửa hàng "${payload.store_name}"${
+      payload.bank_code && payload.bank_account_number
+        ? ` (QR ${payload.bank_code} - ${payload.bank_account_number})`
+        : ''
+    }`
   );
 
   return { id: 'main', ...payload };

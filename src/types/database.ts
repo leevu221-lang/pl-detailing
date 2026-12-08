@@ -107,6 +107,9 @@ export interface StoreSettings {
   phone: string;
   logo_url: string | null;
   invoice_footer: string;
+  bank_code?: string;
+  bank_account_number?: string;
+  bank_account_name?: string;
   updated_at: string;
 }
 

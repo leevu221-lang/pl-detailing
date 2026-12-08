@@ -22,6 +22,9 @@ export async function seedInitialCatalogIfEmpty(): Promise<void> {
     phone: '',
     logo_url: null,
     invoice_footer: 'Cảm ơn quý khách đã sử dụng dịch vụ tại PL DETAILING!',
+    bank_code: '',
+    bank_account_number: '',
+    bank_account_name: '',
     updated_at: now,
   });
 

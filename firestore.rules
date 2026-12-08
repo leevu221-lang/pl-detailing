@@ -138,12 +138,15 @@ rules_version = '2';
 //
 // 11. Collection: store_settings (singleton doc: `main`)
 //     Document ID: 'main' (writes restricted strictly to `docId == 'main'`)
-//     Fields (exact 6):
+//     Fields (exact 9):
 //       - store_name: string (required, 1..200 chars)
 //       - address: string (required, 0..500 chars)
 //       - phone: string (required, 0..50 chars)
 //       - logo_url: string | null (nullable, <= 350000 chars, https:///http:///data:image/)
 //       - invoice_footer: string (required, 0..500 chars)
+//       - bank_code: string (required, 0..30 chars; empty "" when unconfigured or bank short code/BIN)
+//       - bank_account_number: string (required, 0..40 chars; empty "" when unconfigured)
+//       - bank_account_name: string (required, 0..120 chars; empty "" when unconfigured)
 //       - updated_at: string (required, ISO-8601 datetime)
 //
 // 12. Collection: daily_closings
@@ -577,13 +580,18 @@ service cloud.firestore {
     function isValidStoreSettings(data) {
       return hasExactFields(data, [
                'store_name', 'address', 'phone',
-               'logo_url', 'invoice_footer', 'updated_at'
+               'logo_url', 'invoice_footer',
+               'bank_code', 'bank_account_number', 'bank_account_name',
+               'updated_at'
              ]) &&
              isNonEmptyString(data.store_name, 200) &&
              isBoundedString(data.address, 500) &&
              isBoundedString(data.phone, 50) &&
              isValidLogoUrl(data.logo_url) &&
              isBoundedString(data.invoice_footer, 500) &&
+             isBoundedString(data.bank_code, 30) &&
+             isBoundedString(data.bank_account_number, 40) &&
+             isBoundedString(data.bank_account_name, 120) &&
              isValidIsoDateTimeString(data.updated_at);
     }
 

@@ -5,6 +5,7 @@ import { Modal } from '@/components/ui/Modal';
 import type { OrderItem, OrderWithDetails, StoreSettings } from '@/types/database';
 import { formatPaymentMethod, formatVND } from '@/utils/format';
 import { formatVnDateTime } from '@/utils/date';
+import { buildVietQrUrl, findBankByCode, hasBankQrConfigured } from '@/utils/vietqr';
 import { cn } from '@/utils/cn';
 
 type PrintSize = '80mm' | 'a4';
@@ -33,6 +34,22 @@ function InvoiceContent({
   const phone = storeSettings?.phone || '';
   const footer = storeSettings?.invoice_footer || 'Cảm ơn quý khách!';
   const isCompact = printSize === '80mm';
+  const showInvoiceQr =
+    order.payment_method === 'transfer' &&
+    order.order_status !== 'canceled' &&
+    order.final_amount > 0 &&
+    hasBankQrConfigured(storeSettings);
+  const bankInfo = findBankByCode(storeSettings?.bank_code);
+  const invoiceQrUrl = showInvoiceQr
+    ? buildVietQrUrl({
+        bankCode: storeSettings!.bank_code!,
+        accountNumber: storeSettings!.bank_account_number!,
+        accountName: storeSettings?.bank_account_name,
+        amount: order.final_amount,
+        description: `${storeName} ${order.order_code}`,
+        template: 'qr_only',
+      })
+    : null;
 
   return (
     <div
@@ -153,6 +170,28 @@ function InvoiceContent({
           </div>
         )}
       </div>
+
+      {/* Optional VietQR on Transfer Invoices */}
+      {showInvoiceQr && invoiceQrUrl && (
+        <div className="border-b border-dashed border-slate-300 py-3 text-center">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+            Quét mã QR chuyển khoản
+          </p>
+          <img
+            src={invoiceQrUrl}
+            alt="VietQR thanh toán"
+            className={cn('mx-auto my-2 object-contain', isCompact ? 'h-32 w-32' : 'h-40 w-40')}
+          />
+          <p className="font-bold text-[#17243A]">
+            {bankInfo?.shortName || storeSettings?.bank_code} — {storeSettings?.bank_account_number}
+          </p>
+          {storeSettings?.bank_account_name && (
+            <p className="text-[11px] font-semibold uppercase text-slate-600">
+              {storeSettings.bank_account_name}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Footer */}
       <div className="pt-3 text-center">

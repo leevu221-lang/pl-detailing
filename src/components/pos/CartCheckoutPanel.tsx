@@ -1,21 +1,28 @@
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   Banknote,
   Check,
+  Copy,
   Landmark,
   Layers,
   Loader2,
+  Maximize2,
   Minus,
   Plus,
+  QrCode,
   ShieldCheck,
   ShoppingCart,
   Trash2,
   X,
 } from 'lucide-react';
-import type { DiscountType, PaymentMethod, UserRole } from '@/types/database';
+import { VietQrModal } from '@/components/pos/VietQrModal';
+import type { DiscountType, PaymentMethod, StoreSettings, UserRole } from '@/types/database';
 import type { CartItem } from '@/types/pos';
 import type { CartTotals } from '@/utils/pricing';
 import { formatPriceRange, formatVND, parseMoneyInput } from '@/utils/format';
+import { buildVietQrUrl, findBankByCode, hasBankQrConfigured } from '@/utils/vietqr';
 import { cn } from '@/utils/cn';
 
 interface CartCheckoutPanelProps {
@@ -29,6 +36,7 @@ interface CartCheckoutPanelProps {
   submitting: boolean;
   role: UserRole;
   isOnline: boolean;
+  storeSettings: StoreSettings | null;
   onUpdateQuantity: (cartKey: string, delta: number) => void;
   onUpdatePrice: (cartKey: string, newPrice: number) => void;
   onRemoveItem: (cartKey: string) => void;
@@ -51,6 +59,7 @@ export function CartCheckoutPanel({
   submitting,
   role,
   isOnline,
+  storeSettings,
   onUpdateQuantity,
   onUpdatePrice,
   onRemoveItem,
@@ -61,9 +70,38 @@ export function CartCheckoutPanel({
   onNoteChange,
   onCheckout,
 }: CartCheckoutPanelProps) {
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [copiedAcc, setCopiedAcc] = useState(false);
+
   const isAdmin = role === 'admin';
   const blockingError = itemValidationError || totals.discountError;
   const canCheckout = items.length > 0 && !blockingError && !submitting && isOnline;
+
+  const bankReady = hasBankQrConfigured(storeSettings);
+  const bankInfo = findBankByCode(storeSettings?.bank_code);
+  const transferMemo = `${storeSettings?.store_name || 'PL DETAILING'}${note.trim() ? ` ${note.trim()}` : ''}`;
+  const inlineQrUrl =
+    paymentMethod === 'transfer' && bankReady && totals.finalAmount > 0
+      ? buildVietQrUrl({
+          bankCode: storeSettings!.bank_code!,
+          accountNumber: storeSettings!.bank_account_number!,
+          accountName: storeSettings?.bank_account_name,
+          amount: totals.finalAmount,
+          description: transferMemo,
+          template: 'compact2',
+        })
+      : null;
+
+  const handleCopyAccount = async () => {
+    if (!storeSettings?.bank_account_number) return;
+    try {
+      await navigator.clipboard.writeText(storeSettings.bank_account_number);
+      setCopiedAcc(true);
+      window.setTimeout(() => setCopiedAcc(false), 1800);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
 
   return (
     <div className="flex h-full flex-col bg-white lg:rounded-3xl lg:border lg:border-slate-200/80 lg:shadow-sm lg:overflow-hidden">
@@ -365,6 +403,82 @@ export function CartCheckoutPanel({
               <span className="text-sm font-bold">Chuyển khoản</span>
             </button>
           </div>
+
+          {/* Live VietQR Transfer Card when Transfer is selected */}
+          {paymentMethod === 'transfer' && (
+            <div className="mt-2.5 rounded-2xl border border-blue-200 bg-white p-3">
+              {bankReady ? (
+                totals.finalAmount > 0 && inlineQrUrl ? (
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setQrModalOpen(true)}
+                      className="shrink-0 overflow-hidden rounded-xl border border-blue-100 bg-[#F8FBFF] p-1 transition hover:border-[#0878F9]"
+                      title="Phóng to mã QR cho khách quét"
+                    >
+                      <img
+                        src={inlineQrUrl}
+                        alt="VietQR chuyển khoản"
+                        className="h-24 w-24 object-contain"
+                      />
+                    </button>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-xs font-extrabold text-[#17243A]">
+                        {bankInfo?.shortName || storeSettings?.bank_code}
+                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-black text-[#0878F9] tabular-nums">
+                          {storeSettings?.bank_account_number}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyAccount()}
+                          className="rounded-md bg-[#F4F7FC] p-1 text-slate-500 hover:text-[#0878F9]"
+                          aria-label="Sao chép số tài khoản"
+                        >
+                          {copiedAcc ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      {storeSettings?.bank_account_name && (
+                        <p className="truncate text-[11px] font-semibold uppercase text-slate-500">
+                          {storeSettings.bank_account_name}
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setQrModalOpen(true)}
+                        className="mt-1 inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-[#0878F9] hover:bg-blue-100"
+                      >
+                        <Maximize2 className="h-3 w-3" />
+                        Phóng to QR cho khách quét
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-center text-xs text-slate-500 py-1">
+                    Chọn dịch vụ để tự động tạo mã QR theo đúng tổng tiền đơn hàng.
+                  </p>
+                )
+              ) : (
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-slate-600">
+                    <QrCode className="h-4 w-4 shrink-0 text-[#0878F9]" />
+                    <span>Chưa cài đặt tài khoản ngân hàng tạo QR</span>
+                  </div>
+                  <Link
+                    to="/settings"
+                    className="shrink-0 font-bold text-[#0878F9] hover:underline"
+                  >
+                    Thiết lập ngay
+                  </Link>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Optional Note */}
@@ -401,6 +515,13 @@ export function CartCheckoutPanel({
           )}
         </button>
       </div>
+      <VietQrModal
+        open={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+        storeSettings={storeSettings}
+        amount={totals.finalAmount}
+        description={transferMemo}
+      />
     </div>
   );
 }

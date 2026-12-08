@@ -161,6 +161,7 @@ export function PosPage() {
             submitting={cart.submitting}
             role={role}
             isOnline={isOnline}
+            storeSettings={storeSettings}
             onUpdateQuantity={cart.updateQuantity}
             onUpdatePrice={cart.updateItemPrice}
             onRemoveItem={cart.removeItem}
@@ -475,6 +476,7 @@ export function PosPage() {
               submitting={cart.submitting}
               role={role}
               isOnline={isOnline}
+              storeSettings={storeSettings}
               onUpdateQuantity={cart.updateQuantity}
               onUpdatePrice={cart.updateItemPrice}
               onRemoveItem={cart.removeItem}
