@@ -1,0 +1,150 @@
+@import "tailwindcss";
+
+@theme {
+  --color-navy: #0B1425;
+  --color-dark-blue: #12233D;
+  --color-primary-blue: #0878F9;
+  --color-electric-blue: #159BFF;
+  --color-surface-bg: #F4F7FC;
+  --color-ink: #17243A;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* ============================================================================
+   PL DETAILING — GLOBAL BASE & MOBILE ZOOM LOCK 100% (PHẦN 12)
+   ============================================================================ */
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #0B1425;
+    color: #17243A;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    touch-action: manipulation;
+    max-width: 100vw;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+  }
+
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: #F4F7FC;
+    color: #17243A;
+    min-height: 100dvh;
+    max-width: 100vw;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+    touch-action: manipulation;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  #root {
+    min-height: 100dvh;
+    max-width: 100vw;
+    overflow-x: clip;
+  }
+
+  /* Bắt buộc font-size tối thiểu 16px cho mọi input/textarea/select để iOS Safari không tự phóng to */
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+    touch-action: manipulation;
+  }
+
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* Custom utility classes */
+.bg-navy-gradient {
+  background: linear-gradient(135deg, #0B1425 0%, #12233D 100%);
+}
+
+.bg-electric-gradient {
+  background: linear-gradient(135deg, #0878F9 0%, #159BFF 100%);
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pb-nav-safe {
+  padding-bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* Hide scrollbars cleanly where horizontal scrolling isn't wanted */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* ============================================================================
+   PRINT STYLES — HỖ TRỢ KHỔ IN NHIỆT 80MM VÀ KHỔ A4 (PHẦN 8)
+   ============================================================================ */
+@media print {
+  html,
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+    min-height: auto !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-container {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #FFFFFF !important;
+  }
+
+  body.print-mode-80mm {
+    width: 80mm !important;
+  }
+
+  body.print-mode-80mm .invoice-paper {
+    width: 76mm !important;
+    max-width: 76mm !important;
+    margin: 0 auto !important;
+    padding: 2mm !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+  }
+
+  body.print-mode-a4 .invoice-paper {
+    width: 190mm !important;
+    max-width: 190mm !important;
+    margin: 8mm auto !important;
+    padding: 8mm !important;
+    font-size: 13px !important;
+    line-height: 1.5 !important;
+  }
+}
+
+@page {
+  margin: 4mm;
+}

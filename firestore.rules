@@ -1,0 +1,889 @@
+rules_version = '2';
+
+// =============================================================================
+// PL DETAILING - Cloud Firestore Security Rules
+// Target Database: Standard Edition `(default)` in `asia-southeast1`
+// Auth Provider:   Firebase Authentication (Email/Password)
+// Authorization:   RBAC via `profiles/{uid}` (`role: 'admin' | 'staff'`, `is_active: bool`)
+// =============================================================================
+//
+// =============================================================================
+// Assumed Data Model
+// =============================================================================
+//
+// 1. Collection: system_meta (singleton doc: `initialized`)
+//    Document ID: 'initialized'
+//    Fields (exact 2):
+//      - initialized: bool (required, must be true)
+//      - initialized_at: string (required, ISO-8601 datetime, 20..40 chars)
+//    Lifecycle: Created once atomically during first-admin bootstrap; immutable thereafter.
+//
+// 2. Collection: profiles
+//    Document ID: {userId} (must match Firebase Auth UID)
+//    Fields (exact 9):
+//      - id: string (required, == userId, immutable)
+//      - user_id: string (required, == userId, immutable)
+//      - full_name: string (required, 1..150 chars)
+//      - email: string (required, valid email, 3..254 chars)
+//      - username: string | null (required key, nullable, <= 64 chars)
+//      - role: string (required, 'admin' | 'staff')
+//      - is_active: bool (required)
+//      - created_at: string (required, ISO-8601 datetime, immutable)
+//      - updated_at: string (required, ISO-8601 datetime)
+//    PII Protection: Contains email; `get` limited to owner or admin, `list` admin only.
+//
+// 3. Collection: username_lookup
+//    Document ID: {usernameLower} (lowercase username, 1..64 chars)
+//    Fields (exact 2):
+//      - email: string (required, valid email, 3..254 chars)
+//      - user_id: string (required, valid doc ID, 1..128 chars)
+//    Access: Exact-doc `get` allowed for pre-auth username-to-email login resolution;
+//            `list` and writes restricted to admin (plus one-time bootstrap).
+//
+// 4. Collection: categories
+//    Document ID: {categoryId}
+//    Fields (exact 7):
+//      - name: string (required, 1..120 chars)
+//      - icon_key: string (required, 1..64 chars)
+//      - is_combo_category: bool (required)
+//      - sort_order: int (required, 0..100000)
+//      - is_active: bool (required)
+//      - created_at: string (required, ISO-8601 datetime, immutable)
+//      - updated_at: string (required, ISO-8601 datetime)
+//
+// 5. Collection: services
+//    Document ID: {serviceId}
+//    Fields (exact 10):
+//      - category_id: string (required, valid doc ID, 1..128 chars)
+//      - name: string (required, 1..160 chars)
+//      - description: string | null (required key, nullable, <= 1000 chars)
+//      - price: number (required, 0..100000000000)
+//      - min_price: number | null (required key; number 0..100000000000 when variable)
+//      - max_price: number | null (required key; number >= min_price when variable)
+//      - is_variable_price: bool (required)
+//      - is_active: bool (required)
+//      - created_at: string (required, ISO-8601 datetime, immutable)
+//      - updated_at: string (required, ISO-8601 datetime)
+//
+// 6. Collection: combos
+//    Document ID: {comboId}
+//    Fields (exact 7):
+//      - name: string (required, 1..160 chars)
+//      - description: string | null (required key, nullable, <= 1000 chars)
+//      - price: number (required, 0..100000000000)
+//      - is_active: bool (required)
+//      - combo_items: list (required, size 0..50, elements are maps)
+//      - created_at: string (required, ISO-8601 datetime, immutable)
+//      - updated_at: string (required, ISO-8601 datetime)
+//
+// 7. Collection: combo_items
+//    Document ID: {itemId}
+//    Fields (exact 3):
+//      - combo_id: string (required, valid doc ID, 1..128 chars)
+//      - service_id: string (required, valid doc ID, 1..128 chars)
+//      - quantity: int (required, 1..999)
+//
+// 8. Collection: counters (singleton doc: `orders`)
+//    Document ID: 'orders'
+//    Fields (exact 2):
+//      - last_number: int (required, 1 on create, strictly +1 on update)
+//      - updated_at: string (required, ISO-8601 datetime)
+//
+// 9. Collection: orders
+//    Document ID: {orderId} (must match `idempotency_key` UUID)
+//    Fields (exact 20):
+//      - id: string (required, == orderId, immutable)
+//      - order_code: string (required, 1..64 chars, immutable)
+//      - total_amount: number (required, 0..1000000000000, immutable)
+//      - discount_amount: number (required, 0..total_amount, immutable)
+//      - final_amount: number (required, == total_amount - discount_amount, immutable)
+//      - payment_method: string (required, 'cash' | 'transfer', immutable)
+//      - payment_status: string (required, 'paid' on create -> 'refunded' on cancel)
+//      - order_status: string (required, 'completed' on create -> 'canceled' on cancel)
+//      - note: string | null (required key, nullable, <= 1000 chars, immutable)
+//      - created_by: string (required, == request.auth.uid on create, immutable)
+//      - creator_name: string (required, 1..150 chars, immutable)
+//      - created_at: string (required, ISO-8601 datetime, immutable)
+//      - paid_at: string (required, ISO-8601 datetime, immutable)
+//      - paid_date_vn: string (required, YYYY-MM-DD, immutable)
+//      - canceled_at: string | null (null on create; ISO-8601 datetime on cancel)
+//      - canceled_by: string | null (null on create; == request.auth.uid on cancel)
+//      - canceler_name: string | null (null on create; 1..150 chars on cancel)
+//      - cancel_reason: string | null (null on create; 3..500 chars on cancel)
+//      - idempotency_key: string (required, == orderId, immutable)
+//      - items: list (required, size 1..100, elements are maps, immutable)
+//    Business Invariant: Creation & cancellation blocked if `daily_closings/{paid_date_vn}`
+//                        exists and `is_reopened != true`.
+//
+// 10. Collection: order_items
+//     Document ID: {orderItemId}
+//     Fields (exact 10):
+//       - id: string (required, == orderItemId)
+//       - order_id: string (required, valid doc ID, must reference caller's completed order)
+//       - service_id: string | null (valid active service ID when item_type == 'service')
+//       - combo_id: string | null (valid active combo ID when item_type == 'combo')
+//       - item_name_snapshot: string (required, 1..200 chars)
+//       - item_type: string (required, 'service' | 'combo')
+//       - quantity: int (required, 1..999)
+//       - unit_price: number (required, server-validated against catalog price/range)
+//       - subtotal: number (required, == unit_price * quantity)
+//       - created_by: string (required, == request.auth.uid)
+//     Lifecycle: Immutable snapshot (update/delete denied).
+//
+// 11. Collection: store_settings (singleton doc: `main`)
+//     Document ID: 'main' (writes restricted strictly to `docId == 'main'`)
+//     Fields (exact 6):
+//       - store_name: string (required, 1..200 chars)
+//       - address: string (required, 0..500 chars)
+//       - phone: string (required, 0..50 chars)
+//       - logo_url: string | null (nullable, <= 350000 chars, https:///http:///data:image/)
+//       - invoice_footer: string (required, 0..500 chars)
+//       - updated_at: string (required, ISO-8601 datetime)
+//
+// 12. Collection: daily_closings
+//     Document ID: {closingDate} (YYYY-MM-DD)
+//     Fields (exact 16):
+//       - id: string (required, == closingDate, immutable)
+//       - closing_date: string (required, == closingDate, immutable)
+//       - total_orders: int (required, 0..1000000)
+//       - cash_amount: number (required, 0..1000000000000)
+//       - transfer_amount: number (required, 0..1000000000000)
+//       - total_revenue: number (required, == cash_amount + transfer_amount)
+//       - closed_by: string (required, valid doc ID)
+//       - closer_name: string (required, 1..150 chars)
+//       - closed_at: string (required, ISO-8601 datetime)
+//       - note: string | null (required key, nullable, <= 1000 chars)
+//       - is_reopened: bool (required)
+//       - reopened_by: string | null (required key, valid doc ID when reopen_count > 0)
+//       - reopener_name: string | null (required key, 1..150 chars when reopen_count > 0)
+//       - reopened_at: string | null (required key, ISO-8601 datetime when reopen_count > 0)
+//       - reopen_reason: string | null (required key, 3..500 chars when reopen_count > 0)
+//       - reopen_count: int (required, 0..10000)
+//     State Machine: Create (closed, reopen_count == 0) <-> Reopen (is_reopened: false -> true,
+//                    financials frozen, reopen_count + 1) <-> Re-close (is_reopened: true -> false,
+//                    reopen audit trail frozen).
+//
+// 13. Collection: audit_logs
+//     Document ID: {logId}
+//     Fields (exact 8):
+//       - id: string (required, == logId)
+//       - user_id: string (required, == request.auth.uid)
+//       - actor_name: string (required, 1..150 chars)
+//       - action: string (required, 1..100 chars)
+//       - table_name: string (required, 1..100 chars)
+//       - record_id: string | null (required key, nullable, <= 128 chars)
+//       - description: string (required, 1..1000 chars)
+//       - created_at: string (required, ISO-8601 datetime)
+//     Lifecycle: Append-only immutable audit log (read: admin only; update/delete denied).
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions: Authentication, Ownership & RBAC
+    // =========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSignedIn() {
+      return isAuthenticated();
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged(field) {
+      return (field in request.resource.data) &&
+             request.resource.data[field] == request.auth.uid;
+    }
+
+    function uidNotModified(field) {
+      return (field in request.resource.data) &&
+             (field in resource.data) &&
+             request.resource.data[field] == resource.data[field];
+    }
+
+    function systemMetaInitializedPath() {
+      return /databases/$(database)/documents/system_meta/initialized;
+    }
+
+    function profilePath(uid) {
+      return /databases/$(database)/documents/profiles/$(uid);
+    }
+
+    function dailyClosingPath(dateStr) {
+      return /databases/$(database)/documents/daily_closings/$(dateStr);
+    }
+
+    function hasProfile(uid) {
+      return exists(profilePath(uid));
+    }
+
+    function getProfile(uid) {
+      return get(profilePath(uid)).data;
+    }
+
+    function isActiveUser() {
+      return isSignedIn() &&
+             hasProfile(request.auth.uid) &&
+             getProfile(request.auth.uid).is_active == true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             hasProfile(request.auth.uid) &&
+             getProfile(request.auth.uid).is_active == true &&
+             getProfile(request.auth.uid).role == 'admin';
+    }
+
+    // One-time atomic first-admin bootstrap check:
+    // `system_meta/initialized` MUST NOT exist before this batch/transaction
+    // and MUST exist with `initialized == true` after it commits.
+    function isFirstAdminBootstrap() {
+      return isSignedIn() &&
+             !exists(systemMetaInitializedPath()) &&
+             existsAfter(systemMetaInitializedPath()) &&
+             getAfter(systemMetaInitializedPath()).data.initialized == true;
+    }
+
+    // Check that a Vietnam business day (YYYY-MM-DD) is NOT locked in daily_closings.
+    // Short-circuits cleanly via !exists(...) so get(...) is never called on missing docs.
+    function isDayOpen(dateStr) {
+      return isValidVnDate(dateStr) && (
+        !exists(dailyClosingPath(dateStr)) ||
+        get(dailyClosingPath(dateStr)).data.is_reopened == true
+      );
+    }
+
+    // =========================================================================
+    // Helper Functions: Schema, Type, Format & Resource-Exhaustion Guards
+    // =========================================================================
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasExactFields(data, fields) {
+      return hasOnlyAllowedFields(data, fields) && hasRequiredFields(data, fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNullableString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    // Safe document ID guard (prevents empty IDs, DoS lengths, and path traversal).
+    function isValidDocId(val) {
+      return val is string &&
+             val.size() >= 1 &&
+             val.size() <= 128 &&
+             !val.matches('.*[/].*') &&
+             val != '.' &&
+             val != '..';
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() >= 3 &&
+             email.size() <= 254 &&
+             email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    // Validates ISO-8601 datetime strings (e.g. 2026-12-08T13:14:13.123Z or +07:00).
+    function isValidIsoDateTimeString(val) {
+      return val is string &&
+             val.size() >= 20 &&
+             val.size() <= 40 &&
+             val.matches('^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])T([01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$');
+    }
+
+    // Validates Vietnam business date strings (YYYY-MM-DD).
+    function isValidVnDate(val) {
+      return val is string &&
+             val.size() == 10 &&
+             val.matches('^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$');
+    }
+
+    // Bounded non-negative price (VND, up to 100 billion per item; rejects NaN/Infinity).
+    function isValidPrice(val) {
+      return val is number && val >= 0 && val <= 100000000000;
+    }
+
+    // Bounded non-negative monetary total (VND, up to 1 trillion; rejects NaN/Infinity).
+    function isValidMoneyTotal(val) {
+      return val is number && val >= 0 && val <= 1000000000000;
+    }
+
+    // Safe logo URL validator: O(1) prefix slicing avoids RE2 overhead on large base64 data URIs
+    // while strictly permitting only https://, http://, or data:image/ and capping at 350,000 chars.
+    function isValidLogoUrl(val) {
+      return val == null || (
+        val is string &&
+        val.size() <= 350000 && (
+          (val.size() >= 8 && val[0:8] == 'https://') ||
+          (val.size() >= 7 && val[0:7] == 'http://') ||
+          (val.size() >= 11 && val[0:11] == 'data:image/')
+        )
+      );
+    }
+
+    // =========================================================================
+    // Domain Validators (Invoked on BOTH `create` and `update`)
+    // =========================================================================
+
+    function isValidSystemMetaInitialized(data) {
+      return hasExactFields(data, ['initialized', 'initialized_at']) &&
+             data.initialized is bool &&
+             data.initialized == true &&
+             isValidIsoDateTimeString(data.initialized_at);
+    }
+
+    function isValidProfile(data, userId) {
+      return hasExactFields(data, [
+               'id', 'user_id', 'full_name', 'email', 'username',
+               'role', 'is_active', 'created_at', 'updated_at'
+             ]) &&
+             isValidDocId(userId) &&
+             data.id is string && data.id == userId &&
+             data.user_id is string && data.user_id == userId &&
+             isNonEmptyString(data.full_name, 150) &&
+             isValidEmail(data.email) &&
+             isNullableString(data.username, 64) &&
+             data.role in ['admin', 'staff'] &&
+             data.is_active is bool &&
+             isValidIsoDateTimeString(data.created_at) &&
+             isValidIsoDateTimeString(data.updated_at);
+    }
+
+    function isValidUsernameLookup(data, usernameLower) {
+      return hasExactFields(data, ['email', 'user_id']) &&
+             isNonEmptyString(usernameLower, 64) &&
+             usernameLower == usernameLower.lower() &&
+             isValidEmail(data.email) &&
+             isValidDocId(data.user_id);
+    }
+
+    function isValidCategory(data) {
+      return hasExactFields(data, [
+               'name', 'icon_key', 'is_combo_category',
+               'sort_order', 'is_active', 'created_at', 'updated_at'
+             ]) &&
+             isNonEmptyString(data.name, 120) &&
+             isNonEmptyString(data.icon_key, 64) &&
+             data.is_combo_category is bool &&
+             data.sort_order is int && data.sort_order >= 0 && data.sort_order <= 100000 &&
+             data.is_active is bool &&
+             isValidIsoDateTimeString(data.created_at) &&
+             isValidIsoDateTimeString(data.updated_at);
+    }
+
+    function isValidService(data) {
+      return hasExactFields(data, [
+               'category_id', 'name', 'description', 'price',
+               'min_price', 'max_price', 'is_variable_price',
+               'is_active', 'created_at', 'updated_at'
+             ]) &&
+             isValidDocId(data.category_id) &&
+             isNonEmptyString(data.name, 160) &&
+             isNullableString(data.description, 1000) &&
+             isValidPrice(data.price) &&
+             data.is_variable_price is bool &&
+             (
+               data.is_variable_price == true
+                 ? (isValidPrice(data.min_price) &&
+                    isValidPrice(data.max_price) &&
+                    data.max_price >= data.min_price)
+                 : ((data.min_price == null || isValidPrice(data.min_price)) &&
+                    (data.max_price == null || isValidPrice(data.max_price)))
+             ) &&
+             data.is_active is bool &&
+             isValidIsoDateTimeString(data.created_at) &&
+             isValidIsoDateTimeString(data.updated_at);
+    }
+
+    function isValidCombo(data) {
+      return hasExactFields(data, [
+               'name', 'description', 'price', 'is_active',
+               'combo_items', 'created_at', 'updated_at'
+             ]) &&
+             isNonEmptyString(data.name, 160) &&
+             isNullableString(data.description, 1000) &&
+             isValidPrice(data.price) &&
+             data.is_active is bool &&
+             data.combo_items is list &&
+             data.combo_items.size() <= 50 &&
+             (data.combo_items.size() == 0 || data.combo_items[0] is map) &&
+             isValidIsoDateTimeString(data.created_at) &&
+             isValidIsoDateTimeString(data.updated_at);
+    }
+
+    function isValidComboItem(data) {
+      return hasExactFields(data, ['combo_id', 'service_id', 'quantity']) &&
+             isValidDocId(data.combo_id) &&
+             isValidDocId(data.service_id) &&
+             data.quantity is int && data.quantity >= 1 && data.quantity <= 999;
+    }
+
+    function isValidOrderCounter(data) {
+      return hasExactFields(data, ['last_number', 'updated_at']) &&
+             data.last_number is int &&
+             data.last_number >= 1 &&
+             data.last_number <= 999999999 &&
+             isValidIsoDateTimeString(data.updated_at);
+    }
+
+    function isValidOrder(data, orderId) {
+      return hasExactFields(data, [
+               'id', 'order_code', 'total_amount', 'discount_amount', 'final_amount',
+               'payment_method', 'payment_status', 'order_status', 'note',
+               'created_by', 'creator_name', 'created_at', 'paid_at', 'paid_date_vn',
+               'canceled_at', 'canceled_by', 'canceler_name', 'cancel_reason',
+               'idempotency_key', 'items'
+             ]) &&
+             isValidDocId(orderId) &&
+             data.id is string && data.id == orderId &&
+             data.idempotency_key is string && data.idempotency_key == orderId &&
+             isNonEmptyString(data.order_code, 64) &&
+             isValidMoneyTotal(data.total_amount) &&
+             isValidMoneyTotal(data.discount_amount) &&
+             data.discount_amount <= data.total_amount &&
+             isValidMoneyTotal(data.final_amount) &&
+             data.final_amount == data.total_amount - data.discount_amount &&
+             data.payment_method in ['cash', 'transfer'] &&
+             data.payment_status in ['paid', 'refunded'] &&
+             data.order_status in ['completed', 'canceled'] &&
+             isNullableString(data.note, 1000) &&
+             isValidDocId(data.created_by) &&
+             isNonEmptyString(data.creator_name, 150) &&
+             isValidIsoDateTimeString(data.created_at) &&
+             isValidIsoDateTimeString(data.paid_at) &&
+             isValidVnDate(data.paid_date_vn) &&
+             data.items is list &&
+             data.items.size() >= 1 &&
+             data.items.size() <= 100 &&
+             data.items[0] is map &&
+             (
+               data.order_status == 'completed'
+                 ? (data.payment_status == 'paid' &&
+                    data.canceled_at == null &&
+                    data.canceled_by == null &&
+                    data.canceler_name == null &&
+                    data.cancel_reason == null)
+                 : (data.payment_status == 'refunded' &&
+                    isValidIsoDateTimeString(data.canceled_at) &&
+                    isValidDocId(data.canceled_by) &&
+                    isNonEmptyString(data.canceler_name, 150) &&
+                    data.cancel_reason is string &&
+                    data.cancel_reason.size() >= 3 &&
+                    data.cancel_reason.size() <= 500)
+             );
+    }
+
+    function isValidServiceCatalogPrice(srv, unitPrice) {
+      return srv.is_active == true && (
+        srv.is_variable_price == true
+          ? (srv.min_price is number &&
+             srv.max_price is number &&
+             unitPrice >= srv.min_price &&
+             unitPrice <= srv.max_price)
+          : (isAdmin() || unitPrice == srv.price)
+      );
+    }
+
+    function isValidServiceOrderItem(serviceId, unitPrice) {
+      let srvPath = /databases/$(database)/documents/services/$(serviceId);
+      return isValidDocId(serviceId) &&
+             exists(srvPath) &&
+             isValidServiceCatalogPrice(get(srvPath).data, unitPrice);
+    }
+
+    function isValidComboCatalogPrice(cb, unitPrice) {
+      return cb.is_active == true && (isAdmin() || unitPrice == cb.price);
+    }
+
+    function isValidComboOrderItem(comboId, unitPrice) {
+      let cbPath = /databases/$(database)/documents/combos/$(comboId);
+      return isValidDocId(comboId) &&
+             exists(cbPath) &&
+             isValidComboCatalogPrice(get(cbPath).data, unitPrice);
+    }
+
+    function isValidOrderItemParentOrder(orderId) {
+      let ordPath = /databases/$(database)/documents/orders/$(orderId);
+      return isValidDocId(orderId) &&
+             existsAfter(ordPath) &&
+             getAfter(ordPath).data.created_by == request.auth.uid &&
+             getAfter(ordPath).data.order_status == 'completed' &&
+             isDayOpen(getAfter(ordPath).data.paid_date_vn);
+    }
+
+    function isValidOrderItem(data, orderItemId) {
+      return hasExactFields(data, [
+               'id', 'order_id', 'service_id', 'combo_id',
+               'item_name_snapshot', 'item_type', 'quantity',
+               'unit_price', 'subtotal', 'created_by'
+             ]) &&
+             isValidDocId(orderItemId) &&
+             data.id is string && data.id == orderItemId &&
+             isValidOrderItemParentOrder(data.order_id) &&
+             isNonEmptyString(data.item_name_snapshot, 200) &&
+             data.item_type in ['service', 'combo'] &&
+             data.quantity is int && data.quantity >= 1 && data.quantity <= 999 &&
+             isValidPrice(data.unit_price) &&
+             isValidMoneyTotal(data.subtotal) &&
+             data.subtotal == data.unit_price * data.quantity &&
+             uidUnchanged('created_by') &&
+             (
+               data.item_type == 'service'
+                 ? (data.service_id is string &&
+                    data.combo_id == null &&
+                    isValidServiceOrderItem(data.service_id, data.unit_price))
+                 : (data.combo_id is string &&
+                    data.service_id == null &&
+                    isValidComboOrderItem(data.combo_id, data.unit_price))
+             );
+    }
+
+    function isValidStoreSettings(data) {
+      return hasExactFields(data, [
+               'store_name', 'address', 'phone',
+               'logo_url', 'invoice_footer', 'updated_at'
+             ]) &&
+             isNonEmptyString(data.store_name, 200) &&
+             isBoundedString(data.address, 500) &&
+             isBoundedString(data.phone, 50) &&
+             isValidLogoUrl(data.logo_url) &&
+             isBoundedString(data.invoice_footer, 500) &&
+             isValidIsoDateTimeString(data.updated_at);
+    }
+
+    function isValidDailyClosing(data, closingDate) {
+      return hasExactFields(data, [
+               'id', 'closing_date', 'total_orders', 'cash_amount',
+               'transfer_amount', 'total_revenue', 'closed_by', 'closer_name',
+               'closed_at', 'note', 'is_reopened', 'reopened_by',
+               'reopener_name', 'reopened_at', 'reopen_reason', 'reopen_count'
+             ]) &&
+             isValidVnDate(closingDate) &&
+             data.id is string && data.id == closingDate &&
+             data.closing_date is string && data.closing_date == closingDate &&
+             data.total_orders is int && data.total_orders >= 0 && data.total_orders <= 1000000 &&
+             isValidMoneyTotal(data.cash_amount) &&
+             isValidMoneyTotal(data.transfer_amount) &&
+             isValidMoneyTotal(data.total_revenue) &&
+             data.total_revenue == data.cash_amount + data.transfer_amount &&
+             isValidDocId(data.closed_by) &&
+             isNonEmptyString(data.closer_name, 150) &&
+             isValidIsoDateTimeString(data.closed_at) &&
+             isNullableString(data.note, 1000) &&
+             data.is_reopened is bool &&
+             data.reopen_count is int && data.reopen_count >= 0 && data.reopen_count <= 10000 &&
+             (
+               data.reopen_count == 0
+                 ? (data.is_reopened == false &&
+                    data.reopened_by == null &&
+                    data.reopener_name == null &&
+                    data.reopened_at == null &&
+                    data.reopen_reason == null)
+                 : (isValidDocId(data.reopened_by) &&
+                    isNonEmptyString(data.reopener_name, 150) &&
+                    isValidIsoDateTimeString(data.reopened_at) &&
+                    data.reopen_reason is string &&
+                    data.reopen_reason.size() >= 3 &&
+                    data.reopen_reason.size() <= 500)
+             );
+    }
+
+    function isValidAuditLog(data, logId) {
+      return hasExactFields(data, [
+               'id', 'user_id', 'actor_name', 'action',
+               'table_name', 'record_id', 'description', 'created_at'
+             ]) &&
+             isValidDocId(logId) &&
+             data.id is string && data.id == logId &&
+             uidUnchanged('user_id') &&
+             isNonEmptyString(data.actor_name, 150) &&
+             isNonEmptyString(data.action, 100) &&
+             isNonEmptyString(data.table_name, 100) &&
+             isNullableString(data.record_id, 128) &&
+             isNonEmptyString(data.description, 1000) &&
+             isValidIsoDateTimeString(data.created_at);
+    }
+
+    // =========================================================================
+    // 1. system_meta/initialized — One-Time First-Admin Bootstrap Lock
+    // =========================================================================
+    match /system_meta/initialized {
+      // Explicit public `get` (not `list`) so Login page can detect uninitialized setup.
+      allow get: if true;
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       !exists(systemMetaInitializedPath()) &&
+                       isValidSystemMetaInitialized(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 2. profiles/{userId} — User Profiles & Role Source of Truth (Contains PII)
+    // =========================================================================
+    match /profiles/{userId} {
+      // Owner can read own profile (including inactive check on login); Admin can read all.
+      allow get: if isSignedIn() && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      // Create via either:
+      //  (a) One-time atomic first-admin bootstrap (self-owned admin profile + lock doc), OR
+      //  (b) Existing active Admin provisioning a new staff/admin profile.
+      allow create: if isValidProfile(request.resource.data, userId) && (
+        (
+          isOwner(userId) &&
+          isFirstAdminBootstrap() &&
+          request.resource.data.role == 'admin' &&
+          request.resource.data.is_active == true &&
+          ('email' in request.auth.token) &&
+          request.auth.token.email is string &&
+          request.resource.data.email.lower() == request.auth.token.email.lower()
+        ) || (
+          isAdmin()
+        )
+      );
+
+      // Admin-only updates; prevents staff privilege escalation or self-reactivation.
+      allow update: if isAdmin() &&
+                       isValidProfile(request.resource.data, userId) &&
+                       uidNotModified('user_id') &&
+                       areImmutableFieldsUnchanged(['id', 'user_id', 'created_at']);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 3. username_lookup/{usernameLower} — Exact-Doc Username Login Resolution
+    // =========================================================================
+    match /username_lookup/{usernameLower} {
+      // Exact doc `get` for pre-auth username login; `list` restricted to Admin to block enumeration.
+      allow get: if true;
+      allow list: if isAdmin();
+
+      allow create: if isValidUsernameLookup(request.resource.data, usernameLower) && (
+        isAdmin() ||
+        (
+          isFirstAdminBootstrap() &&
+          uidUnchanged('user_id') &&
+          ('email' in request.auth.token) &&
+          request.auth.token.email is string &&
+          request.resource.data.email.lower() == request.auth.token.email.lower()
+        )
+      );
+
+      allow update: if isAdmin() &&
+                       isValidUsernameLookup(request.resource.data, usernameLower);
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // 4. categories/{categoryId} — Service Categories
+    // =========================================================================
+    match /categories/{categoryId} {
+      allow read: if isAdmin() || (isActiveUser() && resource.data.is_active == true);
+      allow create: if isAdmin() && isValidCategory(request.resource.data);
+      allow update: if isAdmin() &&
+                       isValidCategory(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['created_at']);
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // 5. services/{serviceId} — Detailing Services Catalog
+    // =========================================================================
+    match /services/{serviceId} {
+      allow read: if isAdmin() || (isActiveUser() && resource.data.is_active == true);
+      allow create: if isAdmin() && isValidService(request.resource.data);
+      allow update: if isAdmin() &&
+                       isValidService(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['created_at']);
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // 6. combos/{comboId} — Service Combos Catalog
+    // =========================================================================
+    match /combos/{comboId} {
+      allow read: if isAdmin() || (isActiveUser() && resource.data.is_active == true);
+      allow create: if isAdmin() && isValidCombo(request.resource.data);
+      allow update: if isAdmin() &&
+                       isValidCombo(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['created_at']);
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // 7. combo_items/{itemId} — Combo Component Line Definitions
+    // =========================================================================
+    match /combo_items/{itemId} {
+      allow read: if isActiveUser();
+      allow create: if isAdmin() && isValidComboItem(request.resource.data);
+      allow update: if isAdmin() && isValidComboItem(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // 8. counters/orders — Monotonic Order Sequence Counter
+    // =========================================================================
+    match /counters/orders {
+      allow get: if isActiveUser();
+      allow list: if false;
+      allow create: if isActiveUser() &&
+                       isValidOrderCounter(request.resource.data) &&
+                       request.resource.data.last_number == 1;
+      allow update: if isActiveUser() &&
+                       isValidOrderCounter(request.resource.data) &&
+                       request.resource.data.last_number == resource.data.last_number + 1;
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 9. orders/{orderId} — POS Orders (doc ID == idempotency_key UUID)
+    // =========================================================================
+    match /orders/{orderId} {
+      allow read: if isAdmin() ||
+                     (isActiveUser() && resource.data.created_by == request.auth.uid);
+
+      // Active users create completed/paid orders owned by themselves when the VN day is open.
+      allow create: if isActiveUser() &&
+                       isValidOrder(request.resource.data, orderId) &&
+                       uidUnchanged('created_by') &&
+                       request.resource.data.order_status == 'completed' &&
+                       request.resource.data.payment_status == 'paid' &&
+                       isDayOpen(request.resource.data.paid_date_vn);
+
+      // Admin-only strict one-way cancellation transition: completed/paid -> canceled/refunded,
+      // allowed only while the order's Vietnam payment day is NOT locked in daily_closings.
+      allow update: if isAdmin() &&
+                       isValidOrder(request.resource.data, orderId) &&
+                       resource.data.order_status == 'completed' &&
+                       resource.data.payment_status == 'paid' &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                         'order_status', 'payment_status',
+                         'canceled_at', 'canceled_by', 'canceler_name', 'cancel_reason'
+                       ]) &&
+                       request.resource.data.order_status == 'canceled' &&
+                       request.resource.data.payment_status == 'refunded' &&
+                       request.resource.data.canceled_by == request.auth.uid &&
+                       isDayOpen(resource.data.paid_date_vn);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 10. order_items/{orderItemId} — Immutable Server-Price-Validated Order Items
+    // =========================================================================
+    match /order_items/{orderItemId} {
+      allow read: if isAdmin() ||
+                     (isActiveUser() && resource.data.created_by == request.auth.uid);
+
+      allow create: if isActiveUser() &&
+                       isValidOrderItem(request.resource.data, orderItemId);
+
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 11. store_settings/{docId} — Store & Invoice Settings (Singleton: `main`)
+    // =========================================================================
+    match /store_settings/{docId} {
+      allow read: if isActiveUser();
+      allow create: if docId == 'main' &&
+                       isAdmin() &&
+                       isValidStoreSettings(request.resource.data);
+      allow update: if docId == 'main' &&
+                       isAdmin() &&
+                       isValidStoreSettings(request.resource.data);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 12. daily_closings/{closingDate} — End-of-Day Revenue Closing & Lock Ledger
+    // =========================================================================
+    match /daily_closings/{closingDate} {
+      // Staff may `get` a date doc to check lock status; only Admin may `list` closing history.
+      allow get: if isActiveUser();
+      allow list: if isAdmin();
+
+      // Initial close for a date (YYYY-MM-DD): closed & reopen_count == 0.
+      allow create: if isAdmin() &&
+                       isValidDailyClosing(request.resource.data, closingDate) &&
+                       request.resource.data.is_reopened == false &&
+                       request.resource.data.closed_by == request.auth.uid &&
+                       request.resource.data.reopen_count == 0;
+
+      // Strictly enforced state machine:
+      //  (a) Reopen (false -> true): financials & closing fields frozen; reopen_count + 1; reason >= 3 chars.
+      //  (b) Re-close (true -> false): reopen audit trail & reopen_count frozen; updated by current admin.
+      allow update: if isAdmin() &&
+                       isValidDailyClosing(request.resource.data, closingDate) &&
+                       areImmutableFieldsUnchanged(['id', 'closing_date']) &&
+                       (
+                         (
+                           resource.data.is_reopened == false &&
+                           request.resource.data.is_reopened == true &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'is_reopened', 'reopened_by', 'reopener_name',
+                             'reopened_at', 'reopen_reason', 'reopen_count'
+                           ]) &&
+                           request.resource.data.reopened_by == request.auth.uid &&
+                           request.resource.data.reopen_count == resource.data.reopen_count + 1
+                         ) || (
+                           resource.data.is_reopened == true &&
+                           request.resource.data.is_reopened == false &&
+                           areImmutableFieldsUnchanged([
+                             'reopened_by', 'reopener_name', 'reopened_at',
+                             'reopen_reason', 'reopen_count'
+                           ]) &&
+                           request.resource.data.closed_by == request.auth.uid &&
+                           request.resource.data.reopen_count == resource.data.reopen_count
+                         )
+                       );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 13. audit_logs/{logId} — Append-Only Immutable Audit Log
+    // =========================================================================
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if (isActiveUser() || isFirstAdminBootstrap()) &&
+                       isValidAuditLog(request.resource.data, logId);
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // Default Fail-Closed Catch-All
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
