@@ -18,6 +18,9 @@ const RevenuePage = lazy(() =>
 const OrdersPage = lazy(() =>
   import('@/pages/OrdersPage').then((m) => ({ default: m.OrdersPage }))
 );
+const FinanceInventoryPage = lazy(() =>
+  import('@/pages/FinanceInventoryPage').then((m) => ({ default: m.FinanceInventoryPage }))
+);
 const SettingsPage = lazy(() =>
   import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
@@ -122,6 +125,7 @@ function MainAppRoutes() {
             <Route path="/pos" element={<PosPage />} />
             <Route path="/revenue" element={<RevenuePage />} />
             <Route path="/orders" element={<OrdersPage />} />
+            <Route path="/finance" element={<FinanceInventoryPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/pos" replace />} />
           </Routes>

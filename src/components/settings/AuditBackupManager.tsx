@@ -26,6 +26,20 @@ const ACTION_LABELS: Record<string, string> = {
   create_staff: 'Thêm nhân viên',
   update_staff: 'Sửa nhân viên',
   reset_staff_password: 'Đặt lại MK',
+  create_product: 'Thêm hàng hóa',
+  update_product: 'Sửa hàng hóa',
+  delete_product: 'Xóa hàng hóa',
+  deactivate_product: 'Ngừng KD hàng hóa',
+  seed_products: 'Tạo vật tư mẫu',
+  create_stock_receipt: 'Nhập hàng',
+  pay_stock_receipt: 'Thanh toán công nợ',
+  cancel_stock_receipt: 'Hủy phiếu nhập',
+  create_stock_issue: 'Xuất hàng',
+  cancel_stock_issue: 'Hủy phiếu xuất',
+  create_cash_income: 'Ghi nhận Thu',
+  create_cash_expense: 'Ghi nhận Chi',
+  update_cash_transaction: 'Sửa Thu Chi',
+  cancel_cash_transaction: 'Hủy Thu Chi',
 };
 
 export function AuditBackupManager() {

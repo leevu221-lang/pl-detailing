@@ -409,6 +409,11 @@ export async function exportBusinessSnapshot(): Promise<Record<string, unknown>>
     ordersSnap,
     dailyClosingsSnap,
     storeSnap,
+    productsSnap,
+    receiptsSnap,
+    issuesSnap,
+    cashTxSnap,
+    openingBalanceSnap,
   ] = await Promise.all([
     getDocs(query(collection(db, 'categories'), orderBy('sort_order', 'asc'))),
     getDocs(query(collection(db, 'services'), orderBy('created_at', 'asc'))),
@@ -417,6 +422,13 @@ export async function exportBusinessSnapshot(): Promise<Record<string, unknown>>
     getDocs(query(collection(db, 'orders'), orderBy('created_at', 'desc'), limit(5000))),
     getDocs(query(collection(db, 'daily_closings'), orderBy('closing_date', 'desc'))),
     getDoc(doc(db, 'store_settings', 'main')),
+    getDocs(query(collection(db, 'pl_products'), orderBy('created_at', 'asc'))),
+    getDocs(query(collection(db, 'pl_stock_receipts'), orderBy('receipt_date', 'desc'), limit(2000))),
+    getDocs(query(collection(db, 'pl_stock_issues'), orderBy('issue_date', 'desc'), limit(2000))),
+    getDocs(
+      query(collection(db, 'pl_cash_transactions'), orderBy('transaction_date', 'desc'), limit(5000))
+    ),
+    getDoc(doc(db, 'pl_finance_settings', 'opening_balances')),
   ]);
 
   return {
@@ -430,5 +442,10 @@ export async function exportBusinessSnapshot(): Promise<Record<string, unknown>>
     combo_items: comboItemsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
     orders: ordersSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
     daily_closings: dailyClosingsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    pl_finance_opening_balance: openingBalanceSnap.exists() ? openingBalanceSnap.data() : null,
+    pl_products: productsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    pl_stock_receipts: receiptsSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    pl_stock_issues: issuesSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    pl_cash_transactions: cashTxSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
   };
 }

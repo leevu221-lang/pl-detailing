@@ -9,6 +9,7 @@ import {
   Shield,
   ShoppingCart,
   UserCheck,
+  Wallet,
   WifiOff,
 } from 'lucide-react';
 import { BrandLogo } from '@/components/ui/BrandLogo';
@@ -25,10 +26,11 @@ import { formatRoleLabel } from '@/utils/format';
 import { cn } from '@/utils/cn';
 
 const NAV_ITEMS = [
-  { to: '/pos', label: 'Bán hàng', icon: ShoppingCart },
-  { to: '/revenue', label: 'Doanh thu', icon: BarChart3 },
-  { to: '/orders', label: 'Đơn hàng', icon: ClipboardList },
-  { to: '/settings', label: 'Cài đặt', icon: Settings },
+  { to: '/pos', label: 'Bán hàng', mobileLabel: 'Bán hàng', icon: ShoppingCart },
+  { to: '/revenue', label: 'Doanh thu', mobileLabel: 'Doanh thu', icon: BarChart3 },
+  { to: '/orders', label: 'Đơn hàng', mobileLabel: 'Đơn hàng', icon: ClipboardList },
+  { to: '/finance', label: 'Kho & Tài chính', mobileLabel: 'Kho & TC', icon: Wallet },
+  { to: '/settings', label: 'Cài đặt', mobileLabel: 'Cài đặt', icon: Settings },
 ] as const;
 
 export function AppLayout({ children }: { children: React.ReactNode }) {
@@ -195,7 +197,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
           aria-label="Điều hướng chính"
           className="no-print fixed right-0 bottom-0 left-0 z-40 border-t border-white/10 bg-[#0B1425]/98 px-2 pt-1.5 pb-[calc(0.45rem+env(safe-area-inset-bottom,0px))] shadow-[0_-6px_24px_rgba(11,20,37,0.28)] backdrop-blur-md lg:hidden"
         >
-          <div className="mx-auto grid max-w-md grid-cols-4 gap-1.5">
+          <div className="mx-auto grid max-w-md grid-cols-5 gap-1">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               return (
@@ -204,15 +206,15 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                   to={item.to}
                   className={({ isActive }) =>
                     cn(
-                      'flex flex-col items-center justify-center gap-0.5 rounded-xl py-2 text-[11px] font-semibold transition-all',
+                      'flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-2 text-[10px] font-semibold transition-all',
                       isActive
                         ? 'bg-electric-gradient text-white shadow-md shadow-[#0878F9]/35'
                         : 'text-slate-300/85 hover:text-white'
                     )
                   }
                 >
-                  <Icon className="h-5 w-5" />
-                  <span className="truncate">{item.label}</span>
+                  <Icon className="h-[19px] w-[19px] shrink-0" />
+                  <span className="max-w-full truncate">{item.mobileLabel}</span>
                 </NavLink>
               );
             })}

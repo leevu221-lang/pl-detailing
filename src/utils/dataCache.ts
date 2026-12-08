@@ -38,6 +38,13 @@ export function invalidateOrderRelatedCaches(): void {
   invalidateCachePrefix('orders:');
   invalidateCachePrefix('revenue:');
   invalidateCachePrefix('closing:');
+  invalidateCachePrefix('finance:');
+  invalidateCachePrefix('audit:');
+}
+
+export function invalidateInventoryFinanceCaches(): void {
+  invalidateCachePrefix('inventory:');
+  invalidateCachePrefix('finance:');
   invalidateCachePrefix('audit:');
 }
 

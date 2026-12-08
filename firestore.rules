@@ -185,6 +185,148 @@ rules_version = '2';
 //       - created_at: string (required, ISO-8601 datetime)
 //     Lifecycle: Append-only immutable audit log (read: admin only; update/delete denied).
 //
+// 14. Collection: counters (Inventory & Finance sequence docs)
+//     Document ID: 'stock_receipts' | 'stock_issues' | 'cash_transactions'
+//     Fields (exact 2):
+//       - last_number: int (required, 1 on create, strictly +1 on update, 1..999999999)
+//       - updated_at: string (required, ISO-8601 datetime)
+//     Access: Active Admin only (`get`, `create`, `update`); `list` and `delete` denied.
+//
+// 15. Collection: pl_finance_settings (singleton doc: `opening_balances`)
+//     Document ID: 'opening_balances' (writes strictly restricted to this singleton doc)
+//     Fields (exact 4):
+//       - cash_opening_balance: number (required, 0..1000000000000)
+//       - transfer_opening_balance: number (required, 0..1000000000000)
+//       - opening_date: string (required, YYYY-MM-DD)
+//       - updated_at: string (required, ISO-8601 datetime)
+//     Access: Active Admin only; `delete` denied.
+//
+// 16. Collection: pl_products
+//     Document ID: {productId}
+//     Fields (exact 13):
+//       - id: string (required, == productId, immutable)
+//       - name: string (required, 1..160 chars)
+//       - unit: string (required, 1..40 chars)
+//       - default_cost: number (required, 0..100000000000)
+//       - latest_cost: number (required, 0..100000000000)
+//       - opening_stock: number (required, 0..1000000000)
+//       - total_in: number (required, 0..1000000000; == 0 on create)
+//       - total_out: number (required, 0..1000000000; == 0 on create)
+//       - current_stock: number (required, 0..1000000000; == opening_stock + total_in - total_out)
+//       - min_stock: number (required, 0..1000000000)
+//       - is_active: bool (required)
+//       - created_at: string (required, ISO-8601 datetime, immutable)
+//       - updated_at: string (required, ISO-8601 datetime)
+//     Access: Active Admin only; `delete` allowed only when `total_in == 0 && total_out == 0`.
+//
+// 17. Collection: pl_stock_receipts
+//     Document ID: {receiptId} (UUID idempotency key)
+//     Fields (exact 18):
+//       - id: string (required, == receiptId, immutable)
+//       - receipt_code: string (required, 1..64 chars, immutable)
+//       - supplier_name: string | null (required key, nullable, <= 200 chars, immutable)
+//       - receipt_date: string (required, YYYY-MM-DD, immutable)
+//       - total_quantity: number (required, > 0 && <= 1000000000, immutable)
+//       - total_amount: number (required, 0..1000000000000, immutable)
+//       - payment_status: string (required, 'paid' | 'unpaid')
+//       - payment_method: string (required, 'cash' | 'transfer')
+//       - status: string (required, 'completed' | 'canceled')
+//       - paid_at: string | null (ISO-8601 datetime when paid; null when unpaid)
+//       - note: string | null (required key, nullable, <= 1000 chars, immutable)
+//       - items: list (required, size 1..100, items[0] is map, immutable)
+//       - created_by: string (required, == request.auth.uid on create, immutable)
+//       - creator_name: string (required, 1..150 chars, immutable)
+//       - created_at: string (required, ISO-8601 datetime, immutable)
+//       - canceled_at: string | null (null when completed; ISO-8601 datetime when canceled)
+//       - canceled_by: string | null (null when completed; == request.auth.uid on cancel)
+//       - canceler_name: string | null (null when completed; 1..150 chars when canceled)
+//     State Machine: Create (completed) -> Settle (unpaid -> paid) | Cancel (completed -> canceled).
+//                    Delete always denied.
+//
+// 18. Collection: pl_stock_receipt_items
+//     Document ID: {itemId}
+//     Fields (exact 8):
+//       - id: string (required, == itemId)
+//       - receipt_id: string (required, valid doc ID; parent receipt must exist after tx)
+//       - product_id: string (required, valid doc ID)
+//       - product_name_snapshot: string (required, 1..200 chars)
+//       - unit_snapshot: string (required, 1..40 chars)
+//       - quantity: number (required, > 0 && <= 1000000000)
+//       - unit_cost: number (required, 0..100000000000)
+//       - subtotal: number (required, 0..1000000000000, == quantity * unit_cost within 0.01)
+//     Lifecycle: Immutable snapshot (Active Admin read/create; update/delete denied).
+//
+// 19. Collection: pl_stock_issues
+//     Document ID: {issueId} (UUID idempotency key)
+//     Fields (exact 15):
+//       - id: string (required, == issueId, immutable)
+//       - issue_code: string (required, 1..64 chars, immutable)
+//       - issue_date: string (required, YYYY-MM-DD, immutable)
+//       - issue_type: string (required, 'service_use' | 'other', immutable)
+//       - total_quantity: number (required, > 0 && <= 1000000000, immutable)
+//       - total_cost_value: number (required, 0..1000000000000, immutable)
+//       - status: string (required, 'completed' | 'canceled')
+//       - note: string | null (required key, nullable, <= 1000 chars, immutable)
+//       - items: list (required, size 1..100, items[0] is map, immutable)
+//       - created_by: string (required, == request.auth.uid on create, immutable)
+//       - creator_name: string (required, 1..150 chars, immutable)
+//       - created_at: string (required, ISO-8601 datetime, immutable)
+//       - canceled_at: string | null (null when completed; ISO-8601 datetime when canceled)
+//       - canceled_by: string | null (null when completed; == request.auth.uid on cancel)
+//       - canceler_name: string | null (null when completed; 1..150 chars when canceled)
+//     State Machine: Create (completed) -> Cancel (completed -> canceled). Delete always denied.
+//
+// 20. Collection: pl_stock_issue_items
+//     Document ID: {itemId}
+//     Fields (exact 7):
+//       - id: string (required, == itemId)
+//       - issue_id: string (required, valid doc ID; parent issue must exist after tx)
+//       - product_id: string (required, valid doc ID)
+//       - product_name_snapshot: string (required, 1..200 chars)
+//       - unit_snapshot: string (required, 1..40 chars)
+//       - quantity: number (required, > 0 && <= 1000000000)
+//       - unit_cost_snapshot: number (required, 0..100000000000)
+//     Lifecycle: Immutable snapshot (Active Admin read/create; update/delete denied).
+//
+// 21. Collection: pl_stock_movements
+//     Document ID: {movementId}
+//     Fields (exact 9):
+//       - id: string (required, == movementId)
+//       - product_id: string (required, valid doc ID)
+//       - movement_type: string (required, 'receipt' | 'receipt_cancel' | 'issue' | 'issue_cancel')
+//       - reference_id: string (required, valid doc ID)
+//       - reference_code: string (required, 1..64 chars)
+//       - quantity_in: number (required, 0..1000000000; > 0 iff movement_type in ['receipt', 'issue_cancel'])
+//       - quantity_out: number (required, 0..1000000000; > 0 iff movement_type in ['issue', 'receipt_cancel'])
+//       - unit_cost: number (required, 0..100000000000)
+//       - created_at: string (required, ISO-8601 datetime)
+//     Lifecycle: Append-only immutable stock movement ledger (Active Admin read/create; update/delete denied).
+//
+// 22. Collection: pl_cash_transactions
+//     Document ID: {txId} (UUID for manual; strictly `'receipt_' + source_id` for stock_receipt)
+//     Fields (exact 18):
+//       - id: string (required, == txId, immutable)
+//       - transaction_code: string (required, 1..64 chars, immutable)
+//       - transaction_date: string (required, YYYY-MM-DD)
+//       - transaction_type: string (required, 'income' | 'expense'; strictly 'expense' for stock_receipt)
+//       - category: string (required, 1..100 chars; 'Doanh thu dịch vụ' forbidden for manual)
+//       - description: string (required, 1..300 chars)
+//       - amount: number (required, > 0 && <= 1000000000000)
+//       - payment_method: string (required, 'cash' | 'transfer')
+//       - source_type: string (required, 'manual' | 'stock_receipt', immutable)
+//       - source_id: string | null (null when manual; valid receipt doc ID when stock_receipt, immutable)
+//       - status: string (required, 'active' | 'canceled')
+//       - note: string | null (required key, nullable, <= 1000 chars)
+//       - created_by: string (required, == request.auth.uid on create, immutable)
+//       - creator_name: string (required, 1..150 chars, immutable)
+//       - created_at: string (required, ISO-8601 datetime, immutable)
+//       - updated_at: string (required, ISO-8601 datetime)
+//       - canceled_at: string | null (null when active; ISO-8601 datetime when canceled)
+//       - canceled_by: string | null (null when active; == request.auth.uid on cancel)
+//     Access & Integrity: Active Admin only; manual entries editable/cancelable while active;
+//                         stock_receipt entries non-editable and cancelable only when parent receipt
+//                         is canceled (`getAfter`); delete always denied.
+//
 // =============================================================================
 
 service cloud.firestore {
@@ -660,6 +802,253 @@ service cloud.firestore {
     }
 
     // =========================================================================
+    // Helper Functions & Domain Validators: Inventory & Finance Modules (`pl_*`)
+    // =========================================================================
+
+    function plStockReceiptPath(receiptId) {
+      return /databases/$(database)/documents/pl_stock_receipts/$(receiptId);
+    }
+
+    function plStockIssuePath(issueId) {
+      return /databases/$(database)/documents/pl_stock_issues/$(issueId);
+    }
+
+    // Bounded non-negative inventory quantity (supports integers & decimals; rejects NaN/Infinity).
+    function isValidStockQty(val) {
+      return val is number && val >= 0 && val <= 1000000000;
+    }
+
+    // Bounded strictly positive inventory quantity.
+    function isPositiveStockQty(val) {
+      return val is number && val > 0 && val <= 1000000000;
+    }
+
+    // Bounded strictly positive monetary amount (VND, up to 1 trillion).
+    function isPositiveMoneyTotal(val) {
+      return val is number && val > 0 && val <= 1000000000000;
+    }
+
+    function isValidPaidStockReceiptAfter(receiptId) {
+      return isValidDocId(receiptId) &&
+             existsAfter(plStockReceiptPath(receiptId)) &&
+             getAfter(plStockReceiptPath(receiptId)).data.payment_status == 'paid' &&
+             getAfter(plStockReceiptPath(receiptId)).data.status == 'completed';
+    }
+
+    function isValidCanceledStockReceiptAfter(receiptId) {
+      return isValidDocId(receiptId) &&
+             existsAfter(plStockReceiptPath(receiptId)) &&
+             getAfter(plStockReceiptPath(receiptId)).data.status == 'canceled';
+    }
+
+    function isValidFinanceOpeningBalance(data) {
+      return hasExactFields(data, [
+               'cash_opening_balance', 'transfer_opening_balance',
+               'opening_date', 'updated_at'
+             ]) &&
+             isValidMoneyTotal(data.cash_opening_balance) &&
+             isValidMoneyTotal(data.transfer_opening_balance) &&
+             isValidVnDate(data.opening_date) &&
+             isValidIsoDateTimeString(data.updated_at);
+    }
+
+    function isValidPlProduct(data, productId) {
+      return hasExactFields(data, [
+               'id', 'name', 'unit', 'default_cost', 'latest_cost',
+               'opening_stock', 'total_in', 'total_out', 'current_stock',
+               'min_stock', 'is_active', 'created_at', 'updated_at'
+             ]) &&
+             isValidDocId(productId) &&
+             data.id is string && data.id == productId &&
+             isNonEmptyString(data.name, 160) &&
+             isNonEmptyString(data.unit, 40) &&
+             isValidPrice(data.default_cost) &&
+             isValidPrice(data.latest_cost) &&
+             isValidStockQty(data.opening_stock) &&
+             isValidStockQty(data.total_in) &&
+             isValidStockQty(data.total_out) &&
+             isValidStockQty(data.current_stock) &&
+             math.abs(data.current_stock - (data.opening_stock + data.total_in - data.total_out)) < 0.001 &&
+             isValidStockQty(data.min_stock) &&
+             data.is_active is bool &&
+             isValidIsoDateTimeString(data.created_at) &&
+             isValidIsoDateTimeString(data.updated_at);
+    }
+
+    function isValidPlStockReceipt(data, receiptId) {
+      return hasExactFields(data, [
+               'id', 'receipt_code', 'supplier_name', 'receipt_date',
+               'total_quantity', 'total_amount', 'payment_status', 'payment_method',
+               'status', 'paid_at', 'note', 'items',
+               'created_by', 'creator_name', 'created_at',
+               'canceled_at', 'canceled_by', 'canceler_name'
+             ]) &&
+             isValidDocId(receiptId) &&
+             data.id is string && data.id == receiptId &&
+             isNonEmptyString(data.receipt_code, 64) &&
+             isNullableString(data.supplier_name, 200) &&
+             isValidVnDate(data.receipt_date) &&
+             isPositiveStockQty(data.total_quantity) &&
+             isValidMoneyTotal(data.total_amount) &&
+             data.payment_status in ['paid', 'unpaid'] &&
+             data.payment_method in ['cash', 'transfer'] &&
+             data.status in ['completed', 'canceled'] &&
+             (
+               data.payment_status == 'paid'
+                 ? isValidIsoDateTimeString(data.paid_at)
+                 : data.paid_at == null
+             ) &&
+             isNullableString(data.note, 1000) &&
+             data.items is list &&
+             data.items.size() >= 1 &&
+             data.items.size() <= 100 &&
+             data.items[0] is map &&
+             isValidDocId(data.created_by) &&
+             isNonEmptyString(data.creator_name, 150) &&
+             isValidIsoDateTimeString(data.created_at) &&
+             (
+               data.status == 'completed'
+                 ? (data.canceled_at == null &&
+                    data.canceled_by == null &&
+                    data.canceler_name == null)
+                 : (isValidIsoDateTimeString(data.canceled_at) &&
+                    isValidDocId(data.canceled_by) &&
+                    isNonEmptyString(data.canceler_name, 150))
+             );
+    }
+
+    function isValidPlStockReceiptItem(data, itemId) {
+      return hasExactFields(data, [
+               'id', 'receipt_id', 'product_id', 'product_name_snapshot',
+               'unit_snapshot', 'quantity', 'unit_cost', 'subtotal'
+             ]) &&
+             isValidDocId(itemId) &&
+             data.id is string && data.id == itemId &&
+             isValidDocId(data.receipt_id) &&
+             isValidDocId(data.product_id) &&
+             isNonEmptyString(data.product_name_snapshot, 200) &&
+             isNonEmptyString(data.unit_snapshot, 40) &&
+             isPositiveStockQty(data.quantity) &&
+             isValidPrice(data.unit_cost) &&
+             isValidMoneyTotal(data.subtotal) &&
+             math.abs(data.subtotal - (data.quantity * data.unit_cost)) < 0.01;
+    }
+
+    function isValidPlStockIssue(data, issueId) {
+      return hasExactFields(data, [
+               'id', 'issue_code', 'issue_date', 'issue_type',
+               'total_quantity', 'total_cost_value', 'status', 'note',
+               'items', 'created_by', 'creator_name', 'created_at',
+               'canceled_at', 'canceled_by', 'canceler_name'
+             ]) &&
+             isValidDocId(issueId) &&
+             data.id is string && data.id == issueId &&
+             isNonEmptyString(data.issue_code, 64) &&
+             isValidVnDate(data.issue_date) &&
+             data.issue_type in ['service_use', 'other'] &&
+             isPositiveStockQty(data.total_quantity) &&
+             isValidMoneyTotal(data.total_cost_value) &&
+             data.status in ['completed', 'canceled'] &&
+             isNullableString(data.note, 1000) &&
+             data.items is list &&
+             data.items.size() >= 1 &&
+             data.items.size() <= 100 &&
+             data.items[0] is map &&
+             isValidDocId(data.created_by) &&
+             isNonEmptyString(data.creator_name, 150) &&
+             isValidIsoDateTimeString(data.created_at) &&
+             (
+               data.status == 'completed'
+                 ? (data.canceled_at == null &&
+                    data.canceled_by == null &&
+                    data.canceler_name == null)
+                 : (isValidIsoDateTimeString(data.canceled_at) &&
+                    isValidDocId(data.canceled_by) &&
+                    isNonEmptyString(data.canceler_name, 150))
+             );
+    }
+
+    function isValidPlStockIssueItem(data, itemId) {
+      return hasExactFields(data, [
+               'id', 'issue_id', 'product_id', 'product_name_snapshot',
+               'unit_snapshot', 'quantity', 'unit_cost_snapshot'
+             ]) &&
+             isValidDocId(itemId) &&
+             data.id is string && data.id == itemId &&
+             isValidDocId(data.issue_id) &&
+             isValidDocId(data.product_id) &&
+             isNonEmptyString(data.product_name_snapshot, 200) &&
+             isNonEmptyString(data.unit_snapshot, 40) &&
+             isPositiveStockQty(data.quantity) &&
+             isValidPrice(data.unit_cost_snapshot);
+    }
+
+    function isValidPlStockMovement(data, movementId) {
+      return hasExactFields(data, [
+               'id', 'product_id', 'movement_type', 'reference_id',
+               'reference_code', 'quantity_in', 'quantity_out',
+               'unit_cost', 'created_at'
+             ]) &&
+             isValidDocId(movementId) &&
+             data.id is string && data.id == movementId &&
+             isValidDocId(data.product_id) &&
+             data.movement_type in ['receipt', 'receipt_cancel', 'issue', 'issue_cancel'] &&
+             isValidDocId(data.reference_id) &&
+             isNonEmptyString(data.reference_code, 64) &&
+             isValidStockQty(data.quantity_in) &&
+             isValidStockQty(data.quantity_out) &&
+             (
+               data.movement_type in ['receipt', 'issue_cancel']
+                 ? (data.quantity_in > 0 && data.quantity_out == 0)
+                 : (data.quantity_out > 0 && data.quantity_in == 0)
+             ) &&
+             isValidPrice(data.unit_cost) &&
+             isValidIsoDateTimeString(data.created_at);
+    }
+
+    function isValidPlCashTransaction(data, txId) {
+      return hasExactFields(data, [
+               'id', 'transaction_code', 'transaction_date', 'transaction_type',
+               'category', 'description', 'amount', 'payment_method',
+               'source_type', 'source_id', 'status', 'note',
+               'created_by', 'creator_name', 'created_at', 'updated_at',
+               'canceled_at', 'canceled_by'
+             ]) &&
+             isValidDocId(txId) &&
+             data.id is string && data.id == txId &&
+             isNonEmptyString(data.transaction_code, 64) &&
+             isValidVnDate(data.transaction_date) &&
+             data.transaction_type in ['income', 'expense'] &&
+             isNonEmptyString(data.category, 100) &&
+             isNonEmptyString(data.description, 300) &&
+             isPositiveMoneyTotal(data.amount) &&
+             data.payment_method in ['cash', 'transfer'] &&
+             data.source_type in ['manual', 'stock_receipt'] &&
+             data.status in ['active', 'canceled'] &&
+             isNullableString(data.note, 1000) &&
+             isValidDocId(data.created_by) &&
+             isNonEmptyString(data.creator_name, 150) &&
+             isValidIsoDateTimeString(data.created_at) &&
+             isValidIsoDateTimeString(data.updated_at) &&
+             (
+               data.source_type == 'manual'
+                 ? (data.source_id == null &&
+                    !(txId.size() >= 8 && txId[0:8] == 'receipt_') &&
+                    data.category.trim().lower() != 'doanh thu dịch vụ')
+                 : (data.transaction_type == 'expense' &&
+                    isValidDocId(data.source_id) &&
+                    txId == 'receipt_' + data.source_id)
+             ) &&
+             (
+               data.status == 'active'
+                 ? (data.canceled_at == null &&
+                    data.canceled_by == null)
+                 : (isValidIsoDateTimeString(data.canceled_at) &&
+                    isValidDocId(data.canceled_by))
+             );
+    }
+
+    // =========================================================================
     // 1. system_meta/initialized — Backwards-Compatible Initialization Marker
     // =========================================================================
     match /system_meta/initialized {
@@ -908,6 +1297,223 @@ service cloud.firestore {
       allow create: if (isActiveUser() || isFirstAdminBootstrap()) &&
                        isValidAuditLog(request.resource.data, logId);
       allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 14. counters/{counterId} — Inventory & Finance Monotonic Sequence Counters
+    // =========================================================================
+    match /counters/{counterId} {
+      allow get: if counterId in ['stock_receipts', 'stock_issues', 'cash_transactions'] &&
+                    isAdmin();
+      allow list: if false;
+      allow create: if counterId in ['stock_receipts', 'stock_issues', 'cash_transactions'] &&
+                       isAdmin() &&
+                       isValidOrderCounter(request.resource.data) &&
+                       request.resource.data.last_number == 1;
+      allow update: if counterId in ['stock_receipts', 'stock_issues', 'cash_transactions'] &&
+                       isAdmin() &&
+                       isValidOrderCounter(request.resource.data) &&
+                       request.resource.data.last_number == resource.data.last_number + 1;
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 15. pl_finance_settings/{docId} — Opening Balances (Singleton: `opening_balances`)
+    // =========================================================================
+    match /pl_finance_settings/{docId} {
+      allow read: if isAdmin();
+      allow create: if docId == 'opening_balances' &&
+                       isAdmin() &&
+                       isValidFinanceOpeningBalance(request.resource.data);
+      allow update: if docId == 'opening_balances' &&
+                       isAdmin() &&
+                       isValidFinanceOpeningBalance(request.resource.data);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 16. pl_products/{productId} — Inventory Products & Stock Balances
+    // =========================================================================
+    match /pl_products/{productId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidPlProduct(request.resource.data, productId) &&
+                       request.resource.data.total_in == 0 &&
+                       request.resource.data.total_out == 0 &&
+                       request.resource.data.current_stock == request.resource.data.opening_stock;
+
+      allow update: if isAdmin() &&
+                       isValidPlProduct(request.resource.data, productId) &&
+                       areImmutableFieldsUnchanged(['id', 'created_at']);
+
+      // Prevent deleting products that already have stock movement history;
+      // require deactivating (`is_active: false`) instead.
+      allow delete: if isAdmin() &&
+                       resource.data.total_in == 0 &&
+                       resource.data.total_out == 0;
+    }
+
+    // =========================================================================
+    // 17. pl_stock_receipts/{receiptId} — Stock Inbound Receipts (UUID Idempotency Key)
+    // =========================================================================
+    match /pl_stock_receipts/{receiptId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidPlStockReceipt(request.resource.data, receiptId) &&
+                       uidUnchanged('created_by') &&
+                       request.resource.data.status == 'completed' &&
+                       request.resource.data.canceled_at == null &&
+                       request.resource.data.canceled_by == null &&
+                       request.resource.data.canceler_name == null;
+
+      // Strictly one of two valid state transitions on a completed receipt:
+      //  (a) Settle unpaid payable (`unpaid -> paid`): only payment fields change.
+      //  (b) Cancel completed receipt (`completed -> canceled`): only cancel audit fields change.
+      allow update: if isAdmin() &&
+                       isValidPlStockReceipt(request.resource.data, receiptId) &&
+                       resource.data.status == 'completed' &&
+                       (
+                         (
+                           resource.data.payment_status == 'unpaid' &&
+                           request.resource.data.payment_status == 'paid' &&
+                           request.resource.data.status == 'completed' &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'payment_status', 'payment_method', 'paid_at'
+                           ])
+                         ) || (
+                           request.resource.data.status == 'canceled' &&
+                           request.resource.data.canceled_by == request.auth.uid &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'status', 'canceled_at', 'canceled_by', 'canceler_name'
+                           ])
+                         )
+                       );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 18. pl_stock_receipt_items/{itemId} — Immutable Stock Receipt Line Snapshots
+    // =========================================================================
+    match /pl_stock_receipt_items/{itemId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidPlStockReceiptItem(request.resource.data, itemId) &&
+                       existsAfter(plStockReceiptPath(request.resource.data.receipt_id));
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 19. pl_stock_issues/{issueId} — Stock Outbound Issues (UUID Idempotency Key)
+    // =========================================================================
+    match /pl_stock_issues/{issueId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidPlStockIssue(request.resource.data, issueId) &&
+                       uidUnchanged('created_by') &&
+                       request.resource.data.status == 'completed' &&
+                       request.resource.data.canceled_at == null &&
+                       request.resource.data.canceled_by == null &&
+                       request.resource.data.canceler_name == null;
+
+      // Strictly one-way cancellation (`completed -> canceled`); all other fields immutable.
+      allow update: if isAdmin() &&
+                       isValidPlStockIssue(request.resource.data, issueId) &&
+                       resource.data.status == 'completed' &&
+                       request.resource.data.status == 'canceled' &&
+                       request.resource.data.canceled_by == request.auth.uid &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                         'status', 'canceled_at', 'canceled_by', 'canceler_name'
+                       ]);
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 20. pl_stock_issue_items/{itemId} — Immutable Stock Issue Line Snapshots
+    // =========================================================================
+    match /pl_stock_issue_items/{itemId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidPlStockIssueItem(request.resource.data, itemId) &&
+                       existsAfter(plStockIssuePath(request.resource.data.issue_id));
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 21. pl_stock_movements/{movementId} — Append-Only Immutable Stock Ledger
+    // =========================================================================
+    match /pl_stock_movements/{movementId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidPlStockMovement(request.resource.data, movementId);
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // 22. pl_cash_transactions/{txId} — Cashbook & Receipt-Synced Financial Ledger
+    // =========================================================================
+    match /pl_cash_transactions/{txId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidPlCashTransaction(request.resource.data, txId) &&
+                       uidUnchanged('created_by') &&
+                       request.resource.data.status == 'active' &&
+                       request.resource.data.canceled_at == null &&
+                       request.resource.data.canceled_by == null &&
+                       (
+                         request.resource.data.source_type == 'manual' ||
+                         (
+                           request.resource.data.source_type == 'stock_receipt' &&
+                           isValidPaidStockReceiptAfter(request.resource.data.source_id)
+                         )
+                       );
+
+      // Active-only transitions with immutable provenance fields:
+      //  - `manual`: edit mutable fields (while remaining active) OR cancel (`active -> canceled`).
+      //  - `stock_receipt`: financial fields strictly immutable; allow ONLY automatic cancellation
+      //    when the parent receipt is canceled (`getAfter`).
+      allow update: if isAdmin() &&
+                       isValidPlCashTransaction(request.resource.data, txId) &&
+                       resource.data.status == 'active' &&
+                       areImmutableFieldsUnchanged([
+                         'id', 'transaction_code', 'source_type', 'source_id',
+                         'created_by', 'creator_name', 'created_at'
+                       ]) &&
+                       (
+                         (
+                           resource.data.source_type == 'manual' &&
+                           (
+                             (
+                               request.resource.data.status == 'active' &&
+                               request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                                 'transaction_date', 'transaction_type', 'category',
+                                 'description', 'amount', 'payment_method', 'note', 'updated_at'
+                               ])
+                             ) || (
+                               request.resource.data.status == 'canceled' &&
+                               request.resource.data.canceled_by == request.auth.uid &&
+                               request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                                 'status', 'updated_at', 'canceled_at', 'canceled_by'
+                               ])
+                             )
+                           )
+                         ) || (
+                           resource.data.source_type == 'stock_receipt' &&
+                           request.resource.data.status == 'canceled' &&
+                           request.resource.data.canceled_by == request.auth.uid &&
+                           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'status', 'updated_at', 'canceled_at', 'canceled_by'
+                           ]) &&
+                           isValidCanceledStockReceiptAfter(resource.data.source_id)
+                         )
+                       );
+
+      allow delete: if false;
     }
 
     // =========================================================================
