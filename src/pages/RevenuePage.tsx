@@ -3,7 +3,6 @@ import {
   Banknote,
   BarChart3,
   Calendar,
-  CalendarCheck2,
   Landmark,
   Layers,
   Percent,
@@ -24,7 +23,6 @@ import {
   YAxis,
 } from 'recharts';
 import { Skeleton, TableRowsSkeleton } from '@/components/ui/Skeleton';
-import { DailyClosingSection } from '@/components/revenue/DailyClosingSection';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { formatBackendError } from '@/lib/firebase';
@@ -55,7 +53,6 @@ export function RevenuePage() {
   const toast = useToast();
   const vnNow = useMemo(() => getVnNowParts(), []);
 
-  const [activeTab, setActiveTab] = useState<'analytics' | 'closing'>('analytics');
   const [preset, setPreset] = useState<RevenueFilterPreset>('today');
   const [selectedDate, setSelectedDate] = useState(vnNow.isoDate);
   const [selectedMonth, setSelectedMonth] = useState(vnNow.isoMonth);
@@ -104,10 +101,8 @@ export function RevenuePage() {
   );
 
   useEffect(() => {
-    if (activeTab === 'analytics') {
-      void loadReport(false);
-    }
-  }, [activeTab, loadReport]);
+    void loadReport(false);
+  }, [loadReport]);
 
   const yearOptions = useMemo(() => {
     const list: number[] = [];
@@ -161,42 +156,7 @@ export function RevenuePage() {
       </div>
 
       <div className="mx-auto w-full max-w-[1440px] space-y-4 px-3.5 py-4 lg:px-6 lg:py-5">
-        {/* Admin Sub-tabs: Báo cáo vs Chốt doanh thu */}
-        {isAdmin && (
-          <div className="inline-flex rounded-2xl border border-slate-200/80 bg-white p-1 shadow-2xs">
-            <button
-              type="button"
-              onClick={() => setActiveTab('analytics')}
-              className={cn(
-                'inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition',
-                activeTab === 'analytics'
-                  ? 'bg-electric-gradient text-white shadow-sm'
-                  : 'text-slate-600 hover:text-[#17243A]'
-              )}
-            >
-              <BarChart3 className="h-4 w-4" />
-              Báo cáo doanh thu
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('closing')}
-              className={cn(
-                'inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition',
-                activeTab === 'closing'
-                  ? 'bg-electric-gradient text-white shadow-sm'
-                  : 'text-slate-600 hover:text-[#17243A]'
-              )}
-            >
-              <CalendarCheck2 className="h-4 w-4" />
-              Chốt doanh thu ngày
-            </button>
-          </div>
-        )}
-
-        {activeTab === 'closing' && isAdmin ? (
-          <DailyClosingSection />
-        ) : (
-          <div className="space-y-4">
+        <div className="space-y-4">
             {/* FILTER BAR */}
             <div className="rounded-3xl border border-slate-200/80 bg-white p-3.5 shadow-2xs sm:p-4 space-y-3">
               {/* Primary 4 Pills matching Screen 3 */}
@@ -612,7 +572,6 @@ export function RevenuePage() {
               </div>
             </div>
           </div>
-        )}
       </div>
     </div>
   );
